@@ -10,7 +10,6 @@ import AddStopModal from "@/components/modal/Add-Stop/AddStopModal";
 import EditStopModal from '@/components/modal/Edit-Stop/EditStopModal';
 import { fetchStopsWithToken, createStopWithToken, updateStopWithToken, softDeleteStopWithToken } from '@/lib/apiCalls/stops';
 import ViewStopModal from "@/components/modal/View-Stop/ViewStopModal";
-import DeleteConfirmationModal from '@/components/modal/Delete-Confirmation-Modal/DeleteConfirmationModal';
 
 
 // --- Shared imports ---
@@ -32,11 +31,6 @@ const RouteManagementPage: React.FC = () => {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showViewModal, setShowViewModal] = useState(false);
   const [selectedStop, setSelectedStop] = useState<Stop | null>(null);
-
-  // Delete modal states
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [deleteStopId, setDeleteStopId] = useState<string>('');
-  const [deleteStopName, setDeleteStopName] = useState<string>('');
 
   // Pagination states
   const [currentPage, setCurrentPage] = useState(1);
@@ -86,22 +80,14 @@ const RouteManagementPage: React.FC = () => {
       );
       break;
     case "updated_newest":
-      sortedStops.sort((a, b) => {
-        // Handle null/undefined UpdatedAt: push to end for newest first
-        if (!a.UpdatedAt && !b.UpdatedAt) return 0;
-        if (!a.UpdatedAt) return 1; // a goes to end
-        if (!b.UpdatedAt) return -1; // b goes to end
-        return new Date(b.UpdatedAt).getTime() - new Date(a.UpdatedAt).getTime();
-      });
+      sortedStops.sort((a, b) =>
+        new Date(b.UpdatedAt || 0).getTime() - new Date(a.UpdatedAt || 0).getTime()
+      );
       break;
     case "updated_oldest":
-      sortedStops.sort((a, b) => {
-        // Handle null/undefined UpdatedAt: push to end for oldest first
-        if (!a.UpdatedAt && !b.UpdatedAt) return 0;
-        if (!a.UpdatedAt) return 1; // a goes to end
-        if (!b.UpdatedAt) return -1; // b goes to end
-        return new Date(a.UpdatedAt).getTime() - new Date(b.UpdatedAt).getTime();
-      });
+      sortedStops.sort((a, b) =>
+        new Date(a.UpdatedAt || 0).getTime() - new Date(b.UpdatedAt || 0).getTime()
+      );
       break;
     default:
       sortedStops.sort((a, b) => {
@@ -219,18 +205,29 @@ const RouteManagementPage: React.FC = () => {
     }
   };
 
-  const handleDelete = (stopID: string, stopName: string) => {
-    setDeleteStopId(stopID);
-    setDeleteStopName(stopName);
-    setShowDeleteModal(true);
-  };
+  const handleDelete = async (stopID: string) => {
+  const result = await Swal.fire({
+    title: 'Are you sure?',
+    text: 'Are you sure you want to delete this stop?',
+    icon: 'warning',
+    confirmButtonColor: '#d33',
+    cancelButtonColor: '#3085d6',
+    showCancelButton: true,
+    confirmButtonText: 'Yes, delete it',
+    cancelButtonText: 'Cancel',
+  });
+  if (!result.isConfirmed) return;
 
-  const confirmDeleteStop = async () => {
     try {
       setModalLoading(true);
-      await softDeleteStopWithToken(deleteStopId);
+      await softDeleteStopWithToken(stopID);
       setModalLoading(false);
-      setShowDeleteModal(false);
+
+      await Swal.fire({
+          icon: 'success',
+          title: 'Deleted',
+          text: 'Stop deleted successfully!',
+        });
       fetchStops();
     } catch (error) {
       setModalLoading(false);
@@ -344,7 +341,7 @@ const RouteManagementPage: React.FC = () => {
 
                             <button
                               className={styles.deleteBtn}
-                              onClick={() => handleDelete(stop.StopID, stop.StopName)}
+                              onClick={() => handleDelete(stop.StopID)}
                             >
                               <Image src="/assets/images/delete-white.png" alt="Delete" width={25} height={25} />
                             </button>
@@ -396,19 +393,7 @@ const RouteManagementPage: React.FC = () => {
           stop={selectedStop}
         />
 
-        {showDeleteModal && (
-          <DeleteConfirmationModal
-            show={showDeleteModal}
-            onClose={() => setShowDeleteModal(false)}
-            onConfirm={confirmDeleteStop}
-            title="Delete Stop"
-            message="Are you sure you want to delete this stop?"
-            itemName={deleteStopName}
-            isDeleting={modalLoading}
-          />
-        )}
-
-        {modalLoading && !showDeleteModal && <LoadingModal />}
+        {modalLoading && <LoadingModal />}
       </div>
     </div>
   );
