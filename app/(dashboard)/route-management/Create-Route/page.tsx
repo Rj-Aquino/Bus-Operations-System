@@ -11,7 +11,6 @@ import EditRouteModal from '@/components/modal/Edit-Route/EditRouteModal';
 import { Stop, Route } from '@/app/interface'; //Importing the Stop interface
 import { fetchRoutesWithToken, createRouteWithToken, deleteRouteWithToken, updateRouteWithToken } from '@/lib/apiCalls/route';
 import ViewRouteModal from "@/components/modal/View-Route/ViewRouteModal"
-import DeleteConfirmationModal from '@/components/modal/Delete-Confirmation-Modal/DeleteConfirmationModal';
 
 // --- Shared imports ---
 import { Loading, FilterDropdown, PaginationComponent, Swal, Image, LoadingModal } from '@/shared/imports';
@@ -46,11 +45,6 @@ const CreateRoutePage: React.FC = () => {
   const [editSelectedStartStop, setEditSelectedStartStop] = useState<Stop | null>(null);
   const [editSelectedEndStop, setEditSelectedEndStop] = useState<Stop | null>(null);
   const [routeToView, setRouteToView] = useState<Route | null>(null);
-  
-  // Delete modal states
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [deleteRouteId, setDeleteRouteId] = useState<string>('');
-  const [deleteRouteName, setDeleteRouteName] = useState<string>('');
   
   // Current record
   const [selectedStartStop, setSelectedStartStop] = useState<Stop | null>(null);
@@ -261,18 +255,28 @@ const CreateRoutePage: React.FC = () => {
     }
   };
 
-  const handleDeleteRoute = (routeID: string, routeName: string) => {
-    setDeleteRouteId(routeID);
-    setDeleteRouteName(routeName);
-    setShowDeleteModal(true);
-  };
+  const handleDeleteRoute = async (routeID: string) => {
+    const result = await Swal.fire({
+      title: 'Are you sure?',
+      text: 'Are you sure you want to delete this route?',
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#d33',
+      cancelButtonColor: '#3085d6',
+      confirmButtonText: 'Yes, delete it!',
+    });
 
-  const confirmDeleteRoute = async () => {
+  if (!result.isConfirmed) return;
+
     try {
       setModalLoading(true);
-      await deleteRouteWithToken(deleteRouteId);
+      await deleteRouteWithToken(routeID);
       setModalLoading(false);
-      setShowDeleteModal(false);
+      await Swal.fire({
+        icon: 'success',
+        title: 'Deleted!',
+        text: 'Route deleted successfully!',
+      });
       fetchRoutes(); // Refresh the route list
     } catch (error) {
       setModalLoading(false);
@@ -448,7 +452,7 @@ const CreateRoutePage: React.FC = () => {
                         </button>
                         <button
                           className={styles.deleteBtn}
-                          onClick={() => handleDeleteRoute(route.RouteID, route.RouteName)}
+                          onClick={() => handleDeleteRoute(route.RouteID)}
                         >
                           <Image
                             src="/assets/images/delete-white.png"
@@ -572,19 +576,7 @@ const CreateRoutePage: React.FC = () => {
           route={routeToView}
         />
 
-        {showDeleteModal && (
-          <DeleteConfirmationModal
-            show={showDeleteModal}
-            onClose={() => setShowDeleteModal(false)}
-            onConfirm={confirmDeleteRoute}
-            title="Delete Route"
-            message="Are you sure you want to delete this route?"
-            itemName={deleteRouteName}
-            isDeleting={modalLoading}
-          />
-        )}
-
-        {modalLoading && !showDeleteModal && <LoadingModal />}
+        {modalLoading && <LoadingModal />}
       </div>
     </div>
   );

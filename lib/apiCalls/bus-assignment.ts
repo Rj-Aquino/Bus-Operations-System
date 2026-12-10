@@ -1,4 +1,3 @@
-import { authenticatedFetch } from '@/lib/authenticatedFetch';
 import { fetchDriversFullWithToken, fetchConductorsFullWithToken, fetchBusesFullWithToken } from '@/lib/apiCalls/external';
 import { BUS_ASSIGNMENT_URL } from '@/lib/urls';
 
@@ -14,7 +13,7 @@ export async function fetchAssignmentDetails(): Promise<any[]> {
 
   // Fetch all in parallel
   const [assignmentsRes, drivers, conductors, buses] = await Promise.all([
-    authenticatedFetch(BUS_ASSIGNMENT_URL),
+    fetch(BUS_ASSIGNMENT_URL, { credentials: 'include' }),
     fetchDriversFullWithToken(),
     fetchConductorsFullWithToken(),
     fetchBusesFullWithToken(),
@@ -43,11 +42,12 @@ export async function createBusAssignment(data: any): Promise<any> {
 
   if (!baseUrl) throw new Error("Base URL is not defined in environment variables.");
 
-  const response = await authenticatedFetch(BUS_ASSIGNMENT_URL, {
+  const response = await fetch(BUS_ASSIGNMENT_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
+    credentials: 'include', // Send cookies (including token)
     body: JSON.stringify(data),
   });
 
@@ -66,11 +66,12 @@ export async function updateBusAssignment(BusAssignmentID: string, data: any): P
   if (!baseUrl) throw new Error("Base URL is not defined in environment variables.");
   if (!BusAssignmentID) throw new Error("BusAssignmentID is required.");
 
-  const response = await authenticatedFetch(`${BUS_ASSIGNMENT_URL}/${BusAssignmentID}`, {
+  const response = await fetch(`${BUS_ASSIGNMENT_URL}/${BusAssignmentID}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
     },
+    credentials: 'include', // Send cookies (including token)
     body: JSON.stringify(data),
   });
 
@@ -93,11 +94,12 @@ export async function sofDeleteBusAssignment(
   if (!BusAssignmentID) throw new Error("BusAssignmentID is required.");
   if (typeof IsDeleted !== 'boolean') throw new Error("IsDeleted must be a boolean.");
 
-  const response = await authenticatedFetch(`${BUS_ASSIGNMENT_URL}/${BusAssignmentID}`, {
+  const response = await fetch(`${BUS_ASSIGNMENT_URL}/${BusAssignmentID}`, {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
     },
+    credentials: 'include', // Send cookies (including token)
     body: JSON.stringify({ IsDeleted }),
   });
 
