@@ -39,10 +39,18 @@ export const BUS_ASSIGNMENT_URL = `${BASE_URL}${process.env.NEXT_PUBLIC_BusAssig
 // Bus Operations
 export const BUS_OPERATIONS_URL = `${BASE_URL}${process.env.NEXT_PUBLIC_BusOperations_Endpoint}`;
 
-
+// Rental Requests
 export const RENTAL_REQUESTS_URL = `${BASE_URL}${process.env.NEXT_PUBLIC_Rental_Requests_Endpoint}`;
 
 export const DRIVERS_RENT_URL = `${BASE_URL}${process.env.NEXT_PUBLIC_DriversRent_Endpoint}`;
 
 export const BUSES_RENT_URL = `${BASE_URL}${process.env.NEXT_PUBLIC_BusesRent_Endpoint}`;
 
+// Damage Reports
+export const DAMAGE_REPORT_URL = `${BASE_URL}/api/damage-report`;
+
+export const PERFORMANCE_REPORT_URL = `${BASE_URL}${process.env.NEXT_PUBLIC_Performance_Reports_Endpoint}`;
+export const MAINTENANCE_URL = `${BASE_URL}${process.env.NEXT_PUBLIC_Maitenance_Endpoint}`;
+export const TASK_REPORT_URL = `${BASE_URL}${process.env.NEXT_PUBLIC_Task_Reports_Endpoint}`;
+
+export const Send_EMAIL_URL = `${BASE_URL}${process.env.NEXT_PUBLIC_Send_Email_Endpoint}`;

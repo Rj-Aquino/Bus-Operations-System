@@ -1,5 +1,6 @@
+import { authenticatedFetch } from '@/lib/authenticatedFetch';
 import { fetchDriversFullWithToken, fetchConductorsFullWithToken, fetchBusesFullWithToken } from '@/lib/apiCalls/external';
-import { BUS_OPERATIONS_URL } from '@/lib/urls';
+import { BUS_OPERATIONS_URL, DAMAGE_REPORT_URL } from '@/lib/urls';
 
 export async function fetchBusAssignmentsWithStatus(status?: string): Promise<any[]> {
   const baseUrl = process.env.NEXT_PUBLIC_Backend_BaseURL;
@@ -9,9 +10,8 @@ export async function fetchBusAssignmentsWithStatus(status?: string): Promise<an
   const query = status ? `?status=${encodeURIComponent(status)}` : '';
   const url = `${BUS_OPERATIONS_URL}${query}`;
 
-  const response = await fetch(url, {
+  const response = await authenticatedFetch(url, {
     method: "GET",
-    credentials: 'include',
   });
 
   if (!response.ok) {
@@ -40,12 +40,18 @@ export async function fetchBusAssignmentsWithStatus(status?: string): Promise<an
       ? buses.find((b: any) => b.busId === assignment.BusID)
       : null;
 
+    // Check if bus has a vehicle check (DamageReport linked to current BusTrip)
+    const currentBusTripID = assignment.RegularBusAssignment?.LatestBusTrip?.BusTripID;
+    const damageReports = assignment.RegularBusAssignment?.LatestBusTrip?.DamageReports ?? [];
+    const hasVehicleCheck = damageReports.length > 0;
+
     return {
       ...assignment,
       driverName: driver?.name ?? '',
       conductorName: conductor?.name ?? '',
       busLicensePlate: bus?.license_plate ?? '',
       busType: bus?.type ?? '',
+      hasVehicleCheck,
     };
   });
 
@@ -54,18 +60,16 @@ export async function fetchBusAssignmentsWithStatus(status?: string): Promise<an
 
 export async function updateBusAssignmentData(BusAssignmentID: string, data: any): Promise<any> {
   const baseUrl = process.env.NEXT_PUBLIC_Backend_BaseURL;
-  console.log(BusAssignmentID, data);
 
   if (!baseUrl) throw new Error("Base URL is not defined in environment variables.");
 
   const url = `${BUS_OPERATIONS_URL}/${BusAssignmentID}`;
 
-  const response = await fetch(url, {
+  const response = await authenticatedFetch(url, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
     },
-    credentials: 'include', // Send token via cookie only
     body: JSON.stringify(data),
   });
 
@@ -77,4 +81,138 @@ export async function updateBusAssignmentData(BusAssignmentID: string, data: any
 
   const json = await response.json();
   return json;
+}
+
+export async function createVehicleCheckDamageReport(data: {
+  busAssignmentID: string;
+  busTripID: string;
+  vehicleCondition: Record<string, boolean>;
+  note: string;
+}): Promise<any> {
+  const baseUrl = process.env.NEXT_PUBLIC_Backend_BaseURL;
+
+  if (!baseUrl) throw new Error("Base URL is not defined in environment variables.");
+
+  // Log the incoming data for debugging
+  console.log('[Frontend] Creating vehicle check with data:', data);
+
+  // The vehicleCondition already has proper backend field names (Battery, TireCondition, etc.)
+  // from the VehicleCheckModal
+  const reportData = {
+    BusAssignmentID: data.busAssignmentID,
+    BusTripID: data.busTripID,
+    VehicleCondition: data.vehicleCondition, // Send as-is with proper field names
+    Notes: data.note,
+  };
+
+  console.log('[Frontend] Sending to backend:', reportData);
+
+  const response = await authenticatedFetch(`${DAMAGE_REPORT_URL}/vehicle-check`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(reportData),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    console.error("Create vehicle check report failed:", errorText);
+    throw new Error(`Failed to create vehicle check report: ${errorText}`);
+  }
+
+  const json = await response.json();
+  console.log('[Frontend] Vehicle check created successfully:', json);
+  return json;
+}
+
+export interface TripHistoryItem {
+  BusTripID: string;
+  DispatchedAt: string | null;
+  CompletedAt: string | null;
+  Sales: number | null;
+  TripExpense: number | null;
+  PettyCash: number | null;
+  Payment_Method: string | null;
+  Remarks: string | null;
+  regularBusAssignment: {
+    DriverID: string;
+    ConductorID: string;
+    BusAssignment: {
+      BusID: string;
+      Route: {
+        RouteID: string;
+        RouteName: string;
+      } | null;
+    };
+  } | null;
+  DamageReports: Array<{
+    DamageReportID: string;
+    Status: string;
+  }>;
+  // Enriched fields from external API
+  driverName?: string;
+  conductorName?: string;
+  busLicensePlate?: string;
+}
+
+export interface TripHistoryResponse {
+  trips: TripHistoryItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    totalCount: number;
+    totalPages: number;
+  };
+}
+
+export async function fetchTripHistory(page: number = 1, limit: number = 20): Promise<TripHistoryResponse> {
+  const baseUrl = process.env.NEXT_PUBLIC_Backend_BaseURL;
+
+  if (!baseUrl) throw new Error("Base URL is not defined in environment variables.");
+
+  const url = `${BUS_OPERATIONS_URL}/trip-history?page=${page}&limit=${limit}`;
+
+  const response = await authenticatedFetch(url, {
+    method: "GET",
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.json();
+    throw new Error(`Failed to fetch trip history: ${errorBody.error || response.statusText}`);
+  }
+
+  const data: TripHistoryResponse = await response.json();
+
+  // Fetch all external data in parallel (full lists)
+  const [drivers, conductors, buses] = await Promise.all([
+    fetchDriversFullWithToken(),
+    fetchConductorsFullWithToken(),
+    fetchBusesFullWithToken(),
+  ]);
+
+  // Enrich trips with driver, conductor, and bus info
+  const enrichedTrips = data.trips.map((trip) => {
+    const driver = trip.regularBusAssignment?.DriverID
+      ? drivers.find((d: any) => d.driver_id === trip.regularBusAssignment?.DriverID)
+      : null;
+    const conductor = trip.regularBusAssignment?.ConductorID
+      ? conductors.find((c: any) => c.conductor_id === trip.regularBusAssignment?.ConductorID)
+      : null;
+    const bus = trip.regularBusAssignment?.BusAssignment?.BusID
+      ? buses.find((b: any) => b.busId === trip.regularBusAssignment?.BusAssignment?.BusID)
+      : null;
+
+    return {
+      ...trip,
+      driverName: driver?.name ?? '',
+      conductorName: conductor?.name ?? '',
+      busLicensePlate: bus?.license_plate ?? '',
+    };
+  });
+
+  return {
+    ...data,
+    trips: enrichedTrips,
+  };
 }

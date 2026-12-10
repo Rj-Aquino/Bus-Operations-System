@@ -6,7 +6,8 @@
 //  IMPORTS START
 // ====================================
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, Suspense } from 'react';
+import { useSearchParams, useRouter } from 'next/navigation';
 
 // Style Imports
 import styles from './bus-assignment.module.css';
@@ -19,6 +20,7 @@ import AssignRouteModal from '@/components/modal/Assign-Route/AssignRouteModal';
 import AddRegularBusAssignmentModal from '@/components/modal/Add-Regular-Bus-Assignment/AddRegularBusAssignmentModal';
 import EditRegularBusAssignmentModal from "@/components/modal/Edit-Regular-Bus-Assignment/EditRegularBusAssignmentModal";
 import ViewAssignmentModal from '@/components/modal/View-Assignment-Modal/ViewAssignmentModal';
+import DeleteConfirmationModal from '@/components/modal/Delete-Confirmation-Modal/DeleteConfirmationModal';
 
 // API calls Imports
 import { fetchAssignmentDetails, createBusAssignment, sofDeleteBusAssignment, updateBusAssignment } from '@/lib/apiCalls/bus-assignment';
@@ -34,7 +36,39 @@ import type { FilterSection } from '@/shared/imports';
 //  IMPORTS END
 // ====================================
 
-const BusAssignmentPage: React.FC = () => {
+const BusAssignmentPageContent: React.FC = () => {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  
+  // Local helper: relative "time ago" label using Intl.RelativeTimeFormat
+  const formatTimeAgo = (dateInput?: string | Date | null) => {
+    if (!dateInput) return "-";
+    const date = new Date(dateInput);
+    if (isNaN(date.getTime())) return "-";
+    const now = new Date();
+    const diffMs = date.getTime() - now.getTime();
+    const diffSec = Math.round(diffMs / 1000);
+
+    const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+    const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
+      ['year', 60 * 60 * 24 * 365],
+      ['month', 60 * 60 * 24 * 30],
+      ['week', 60 * 60 * 24 * 7],
+      ['day', 60 * 60 * 24],
+      ['hour', 60 * 60],
+      ['minute', 60],
+      ['second', 1],
+    ];
+
+    const absSec = Math.abs(diffSec);
+    for (const [unit, secInUnit] of units) {
+      if (absSec >= secInUnit || unit === 'second') {
+        const value = Math.round(diffSec / secInUnit);
+        return rtf.format(value as number, unit);
+      }
+    }
+    return "-";
+  };
 
   // Flags for modal
   const [busAssignments, setAssignments] = useState<(RegularBusAssignment & {
@@ -79,6 +113,9 @@ const BusAssignmentPage: React.FC = () => {
 
   const [showViewModal, setShowViewModal] = useState(false);
   const [viewAssignment, setViewAssignment] = useState<any>(null); // Replace 'any' with your assignment type if you have one
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deleteAssignmentId, setDeleteAssignmentId] = useState<string>('');
+  const [deleteAssignmentName, setDeleteAssignmentName] = useState<string>('');
 
   // changes by Y 6/17/2025
   const filterSections: FilterSection[] = [
@@ -95,10 +132,8 @@ const BusAssignmentPage: React.FC = () => {
         { id: "conductor_za", label: "Conductor Z-A" },
         { id: "route_az", label: "Route A-Z" },
         { id: "route_za", label: "Route Z-A" },
-        { id: "created_newest", label: "Created At (Newest First)" },
-        { id: "created_oldest", label: "Created At (Oldest First)" },
-        { id: "updated_newest", label: "Updated At (Newest First)" },
-        { id: "updated_oldest", label: "Updated At (Oldest First)" },
+        { id: "created_newest", label: "Newest First" },
+        { id: "created_oldest", label: "Oldest First" },
       ],
       //defaultValue: "bus_az"
       //(Newly added and Updated Assignments should always be at the top, not sorted by default)
@@ -174,18 +209,6 @@ const BusAssignmentPage: React.FC = () => {
           new Date(b.BusAssignment?.CreatedAt || 0).getTime()
         );
         break;
-      case "updated_newest":
-        sortedAssignments.sort((a, b) =>
-          new Date(b.BusAssignment?.UpdatedAt || 0).getTime() -
-          new Date(a.BusAssignment?.UpdatedAt || 0).getTime()
-        );
-        break;
-      case "updated_oldest":
-        sortedAssignments.sort((a, b) =>
-          new Date(a.BusAssignment?.UpdatedAt || 0).getTime() -
-          new Date(b.BusAssignment?.UpdatedAt || 0).getTime()
-        );
-        break;
       default:
         break;
     }
@@ -256,6 +279,24 @@ const BusAssignmentPage: React.FC = () => {
   useEffect(() => {
     fetchAssignments();
   }, []);
+
+  // **Handle edit query parameter from URL**
+  useEffect(() => {
+    const editId = searchParams.get('edit');
+    if (editId && busAssignments.length > 0) {
+      // Find the assignment with matching BusAssignmentID
+      const assignmentToEdit = busAssignments.find(
+        (a) => a.BusAssignment?.BusAssignmentID === editId
+      );
+      
+      if (assignmentToEdit) {
+        // Trigger edit modal for this assignment
+        handleEdit(assignmentToEdit);
+        // Clear the query parameter from URL
+        router.replace('/bus-assignment', { scroll: false });
+      }
+    }
+  }, [searchParams, busAssignments]);
 
   // Filter
   const handleApplyFilters = (filterValues: Record<string, any>) => {
@@ -389,31 +430,24 @@ const BusAssignmentPage: React.FC = () => {
     }
   };
 
-  const handleDelete = async (BusAssignmentID: string, IsDeleted: boolean) => {
-    const result = await Swal.fire({
-      title: 'Are you sure?',
-      text: "You won't be able to revert this!",
-      icon: 'warning',
-      showCancelButton: true,
-      confirmButtonColor: '#3085d6',
-      cancelButtonColor: '#d33',
-      confirmButtonText: 'Yes, delete it!',
-    });
+  const handleDelete = (BusAssignmentID: string, assignmentName: string) => {
+    setDeleteAssignmentId(BusAssignmentID);
+    setDeleteAssignmentName(assignmentName);
+    setShowDeleteModal(true);
+  };
 
-    if (!result.isConfirmed) return;
-
+  const confirmDelete = async () => {
     try {
       setModalLoading(true);
-      await sofDeleteBusAssignment(BusAssignmentID, true);
+      await sofDeleteBusAssignment(deleteAssignmentId, true);
       setModalLoading(false);
-      
-      await Swal.fire('Deleted!', 'Assignment deleted successfully!', 'success'); // ✅ Await this
+      setShowDeleteModal(false);
       
       fetchAssignments();
     } catch (error) {
       setModalLoading(false);
       console.error('Error deleting assignment:', error);
-      await Swal.fire('Error', 'Failed to delete assignment. Please try again.', 'error'); // ✅ Replace alert with Swal
+      await Swal.fire('Error', 'Failed to delete assignment. Please try again.', 'error');
     }
   };
 
@@ -535,36 +569,46 @@ const BusAssignmentPage: React.FC = () => {
             <table className={styles.table}>
               <thead>
                 <tr className={styles.tableHeadRow}>
-                  <th>Bus</th>
+                  <th>Bus Plate No.</th>
                   <th>Bus Type</th> {/* changes by Y 6/17/2025*/}
                   <th>Driver</th>
                   <th>Conductor</th>
                   <th>Route</th>
-                  <th>Created At</th>
-                  <th>Updated At</th>
+                  <th>Last Updated</th>
                   <th>Actions</th>
                 </tr>
               </thead>
                 <tbody>
                   {paginatedAssignments.length > 0 ? (
                     paginatedAssignments.map((assignment) => (
-                      <tr key={assignment.RegularBusAssignmentID} className={styles.tableRow}>
+                      <tr 
+                        key={assignment.RegularBusAssignmentID} 
+                        className={styles.tableRow}
+                        onClick={() => {
+                          console.log(assignment);
+                          setViewAssignment(assignment);
+                          setShowViewModal(true);
+                        }}
+                        style={{ cursor: 'pointer' }}
+                      >
                         <td>{assignment.busLicensePlate || "-"}</td>
                         <td>{renderBusTypeLabel(assignment.busType)}</td>
                         <td>{assignment.driverName || "-"}</td>
                         <td>{assignment.conductorName || "-"}</td>
                         <td>{assignment.BusAssignment?.Route?.RouteName || "No Route"}</td>
                         <td>
-                          {assignment.BusAssignment?.CreatedAt
-                            ? new Date(assignment.BusAssignment.CreatedAt).toLocaleString()
-                            : "N/A"}
+                          {(() => {
+                            const lastUpdated = assignment.BusAssignment?.UpdatedAt || assignment.BusAssignment?.CreatedAt;
+                            const title = lastUpdated ? new Date(lastUpdated).toLocaleString() : "N/A";
+                            const label = formatTimeAgo(lastUpdated);
+                            return (
+                              <span className={styles.lastUpdatedBadge} title={title}>
+                                {label}
+                              </span>
+                            );
+                          })()}
                         </td>
-                        <td>
-                          {assignment.BusAssignment?.UpdatedAt
-                            ? new Date(assignment.BusAssignment.UpdatedAt).toLocaleString()
-                            : "No updates"}
-                        </td>
-                        <td>
+                        <td onClick={(e) => e.stopPropagation()}>
                           <button
                             className={styles.viewBtn}
                             onClick={() => {
@@ -582,7 +626,7 @@ const BusAssignmentPage: React.FC = () => {
                           <button className={styles.deleteBtn} onClick={() =>
                             handleDelete(
                               assignment.RegularBusAssignmentID,
-                              assignment.BusAssignment?.IsDeleted
+                              `${assignment.busLicensePlate || 'Bus'} - ${assignment.driverName || 'Driver'} - ${assignment.BusAssignment?.Route?.RouteName || 'Route'}`
                             )
                           }>
                             <Image src="/assets/images/delete-white.png" alt="Delete" width={25} height={25} />
@@ -592,7 +636,7 @@ const BusAssignmentPage: React.FC = () => {
                     ))
                   ) : (
                     <tr>
-                      <td colSpan={8} className={styles.noRecords}>
+                      <td colSpan={7} className={styles.noRecords}>
                         No records found.
                       </td>
                     </tr>
@@ -705,10 +749,28 @@ const BusAssignmentPage: React.FC = () => {
         />
       )}
 
-      {modalLoading && <LoadingModal/>}
+      {showDeleteModal && (
+        <DeleteConfirmationModal
+          show={showDeleteModal}
+          onClose={() => setShowDeleteModal(false)}
+          onConfirm={confirmDelete}
+          message="Are you sure you want to delete this bus assignment?"
+          itemName={deleteAssignmentName}
+          isDeleting={modalLoading}
+        />
+      )}
+
+      {modalLoading && !showDeleteModal && <LoadingModal/>}
     </div>
   );
+};
 
+const BusAssignmentPage: React.FC = () => {
+  return (
+    <Suspense fallback={<LoadingModal />}>
+      <BusAssignmentPageContent />
+    </Suspense>
+  );
 };
 
 export default BusAssignmentPage;

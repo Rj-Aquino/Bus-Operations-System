@@ -5,8 +5,9 @@ import 'bootstrap/dist/css/bootstrap.min.css';
 import styles from './bus-operation.module.css';
 import '../../../../styles/globals.css';
 import PostDispatchModal from '@/components/modal/Post-Dispatch-Modal/PostDispatchModal';
+import VehicleCheckModal from '@/components/modal/Vehicle-Check-Modal/VehicleCheckModal';
 import { fetchBusAssignmentsWithStatus } from '@/lib/apiCalls/bus-operation';
-import { updateBusAssignmentData } from '@/lib/apiCalls/bus-operation';
+import { updateBusAssignmentData, createVehicleCheckDamageReport } from '@/lib/apiCalls/bus-operation';
 
 
 // --- Shared imports ---
@@ -14,13 +15,17 @@ import { Loading, FilterDropdown, PaginationComponent, Swal, Image, LoadingModal
 import type { FilterSection } from '@/shared/imports';
 import { BusAssignment } from '@/app/interface/bus-assignment';
 
+type TabType = 'vehicle-check' | 'sales-entry';
+
 const BusOperationPage: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<TabType>('vehicle-check');
   const [currentPage, setCurrentPage] = useState(1);
   const [assignments, setAssignments] = useState<(BusAssignment & {
     driverName?: string;
     conductorName?: string;
     busLicensePlate?: string;
     busType?: string;
+    hasVehicleCheck?: boolean;
   })[]>([]);
   const [displayedAssignments, setDisplayedAssignments] = useState<typeof assignments>([]);
   const [totalPages, setTotalPages] = useState(1);
@@ -35,6 +40,7 @@ const BusOperationPage: React.FC = () => {
     sortBy: 'created_newest'
   });
   const [showPostDispatchModal, setShowPostDispatchModal] = useState(false);
+  const [showVehicleCheckModal, setShowVehicleCheckModal] = useState(false);
   const [selectedBusInfo, setSelectedBusInfo] = useState<any | null>(null);
 
   const filterSections: FilterSection[] = [
@@ -74,17 +80,17 @@ const BusOperationPage: React.FC = () => {
       setLoading(true);
       const data = await fetchBusAssignmentsWithStatus('InOperation');
 
-      
       const sorted = data.sort((a, b) =>
         new Date(b.CreatedAt).getTime() - new Date(a.CreatedAt).getTime()
       );
 
       setAssignments(sorted);
-    } catch (error) {
+    } catch (error: any) {
+      const errorMessage = error?.response?.data?.error || error?.message || 'Failed to load assignments.';
       await Swal.fire({
         icon: 'error',
         title: 'Fetch Failed',
-        text: 'Failed to load assignments.',
+        text: errorMessage,
       });
     } finally {
       setLoading(false);
@@ -105,7 +111,12 @@ const BusOperationPage: React.FC = () => {
   useEffect(() => {
     let filtered = [...assignments];
 
-    // Search filter
+    if (activeTab === 'vehicle-check') {
+      filtered = filtered.filter(a => !a.hasVehicleCheck);
+    } else {
+      filtered = filtered.filter(a => a.hasVehicleCheck);
+    }
+
     if (searchQuery) {
       const lower = searchQuery.toLowerCase();
       filtered = filtered.filter(a => {
@@ -170,7 +181,7 @@ const BusOperationPage: React.FC = () => {
     const endIndex = startIndex + pageSize;
     setDisplayedAssignments(filtered.slice(startIndex, endIndex));
     setTotalPages(Math.ceil(filtered.length / pageSize));
-  }, [assignments, searchQuery, activeFilters, currentPage, pageSize]);
+  }, [assignments, searchQuery, activeFilters, currentPage, pageSize, activeTab]);
 
   const handlePageChange = (page: number) => {
     if (page >= 1 && page <= totalPages) {
@@ -178,7 +189,6 @@ const BusOperationPage: React.FC = () => {
     }
   };
 
-  // SWITCH 2: DISPLAY TEXT SWITCH  // changes by Y 6/18/2025
   const renderBusTypeLabel = (busType?: string) => {
     switch (busType) {
       case 'Aircon':
@@ -190,9 +200,57 @@ const BusOperationPage: React.FC = () => {
     }
   };
 
-  const handleEdit = (assignment: any) => {
-    setSelectedBusInfo(assignment); // Pass the whole assignment object
+  const handleVehicleCheckEdit = (assignment: any) => {
+    setSelectedBusInfo(assignment);
+    setShowVehicleCheckModal(true);
+  };
+
+  const handleSalesEntryEdit = (assignment: any) => {
+    setSelectedBusInfo(assignment);
     setShowPostDispatchModal(true);
+  };
+
+  const handleSaveVehicleCheck = async (formData: {
+    busAssignmentID: string;
+    busTripID: string;
+    vehicleCondition: Record<string, boolean>;
+    note: string;
+  }) => {
+    try {
+      setLoadingModal(true);
+
+      console.log('[Page] Calling createVehicleCheckDamageReport with:', formData);
+      const result = await createVehicleCheckDamageReport(formData);
+      console.log('[Page] Vehicle check created successfully, result:', result);
+
+      console.log('[Page] Waiting 1 second before refetching...');
+      await new Promise(resolve => setTimeout(resolve, 1000));
+
+      setLoadingModal(false);
+      await Swal.fire({
+        icon: 'success',
+        title: 'Vehicle Check Completed',
+        text: result?.message || 'Vehicle condition has been recorded. You can now proceed to Sales Entry.',
+      });
+
+      console.log('[Page] Refetching assignments...');
+      await fetchAssignments();
+      console.log('[Page] Assignments refetched');
+
+      setShowVehicleCheckModal(false);
+      setSelectedBusInfo(null);
+    } catch (error: any) {
+      console.error('[Page] Vehicle check failed:', error);
+      setLoadingModal(false);
+      
+      const errorMessage = error?.response?.data?.error || error?.message || 'Failed to save vehicle check. Please try again.';
+      
+      await Swal.fire({
+        icon: 'error',
+        title: 'Vehicle Check Failed',
+        text: errorMessage,
+      });
+    }
   };
 
   const handleSavePostDispatch = async (formData: {
@@ -206,7 +264,6 @@ const BusOperationPage: React.FC = () => {
     try {
       setLoadingModal(true);
 
-      // Prepare TicketBusTrips array with all required fields
       const ticketBusTrips =
         selectedBusInfo?.RegularBusAssignment?.LatestBusTrip?.TicketBusTrips?.map((tbt: any, idx: number) => ({
           TicketBusTripID: tbt.TicketBusTripID,
@@ -216,7 +273,6 @@ const BusOperationPage: React.FC = () => {
           OverallEndingID: tbt.OverallEndingID,
         })) ?? [];
 
-      // Prepare the data to send to the backend
       const dataToSend = {
         TripExpense: formData.tripExpense,
         Payment_Method: formData.paymentMethod === 'companycash' ? 'Company_Cash' : 'Reimbursement',
@@ -226,12 +282,13 @@ const BusOperationPage: React.FC = () => {
         TicketBusTrips: ticketBusTrips,
       };
 
-      await updateBusAssignmentData(formData.busAssignmentID, dataToSend);
+      const result = await updateBusAssignmentData(formData.busAssignmentID, dataToSend);
       setLoadingModal(false);
+      
       await Swal.fire({
         icon: 'success',
         title: 'Success',
-        text: 'Bus readiness updated successfully!',
+        text: result?.message || 'Bus readiness updated successfully!',
       });
 
       fetchAssignments();
@@ -239,10 +296,13 @@ const BusOperationPage: React.FC = () => {
       setSelectedBusInfo(null);
     } catch (error: any) {
       setLoadingModal(false);
+      
+      const errorMessage = error?.response?.data?.error || error?.message || 'Failed to finalize bus trip and record sales.';
+      
       await Swal.fire({
         icon: 'error',
         title: 'Finalization Failed',
-        text: 'Failed to finalize bus trip and record sales.',
+        text: errorMessage,
       });
     }
   };
@@ -251,6 +311,39 @@ const BusOperationPage: React.FC = () => {
     <div className={styles.wideCard}>
       <div className={styles.cardBody}>
         <h2 className={styles.stopTitle}>Post-Dispatch Bus Operation</h2>
+
+        {/* Segmented Control Tab Navigation */}
+        <div className={styles.tabContainer}>
+          {/* Sliding Indicator */}
+          <div 
+            className={styles.tabIndicator}
+            style={{
+              transform: `translateX(${activeTab === 'vehicle-check' ? '0' : 'calc(100% + 4px)'})`,
+              width: 'calc(50% - 2px)'
+            }}
+          />
+          
+          <button
+            className={`${styles.tabButton} ${activeTab === 'vehicle-check' ? styles.tabActive : ''}`}
+            onClick={() => {
+              setActiveTab('vehicle-check');
+              setCurrentPage(1);
+            }}
+          >
+            <i className="ri-bus-line"></i>
+            Vehicle Check
+          </button>
+          <button
+            className={`${styles.tabButton} ${activeTab === 'sales-entry' ? styles.tabActive : ''}`}
+            onClick={() => {
+              setActiveTab('sales-entry');
+              setCurrentPage(1);
+            }}
+          >
+            <i className="ri-money-dollar-circle-line"></i>
+            Sales Entry
+          </button>
+        </div>
 
         <div className={styles.toolbar}>
           <div className={styles.searchWrapper}>
@@ -271,7 +364,9 @@ const BusOperationPage: React.FC = () => {
         </div>
 
         <p className={styles.description}>
-          Review and update regular bus assignments after dispatch.
+          {activeTab === 'vehicle-check' 
+            ? 'Conduct post-trip vehicle condition check before recording sales.'
+            : 'Record bus sales and trip expenses after vehicle check is completed.'}
         </p>
 
         {loading ? (
@@ -303,8 +398,24 @@ const BusOperationPage: React.FC = () => {
                       <td>{assignment.CreatedAt ? new Date(assignment.CreatedAt).toLocaleString() : 'N/A'}</td>
                       <td>{assignment.UpdatedAt ? new Date(assignment.UpdatedAt).toLocaleString() : 'No updates'}</td>
                       <td className={styles.centeredColumn}>
-                        <button className={styles.editBtn} onClick={() => handleEdit(assignment)}>
-                          <img src="/assets/images/edit-white.png" alt="Edit" width={25} height={25} />
+                        <button 
+                          className={styles.editBtn} 
+                          onClick={() => activeTab === 'vehicle-check' 
+                            ? handleVehicleCheckEdit(assignment) 
+                            : handleSalesEntryEdit(assignment)
+                          }
+                          title={activeTab === 'vehicle-check' ? 'Vehicle Check' : 'Sales Entry'}
+                        >
+                          {activeTab === 'vehicle-check' ? (
+                            <i className="ri-file-list-3-line" style={{ fontSize: '20px', color: 'white' }}></i>
+                          ) : (
+                            <img 
+                              src="/assets/images/edit-white.png" 
+                              alt="Edit" 
+                              width={25} 
+                              height={25} 
+                            />
+                          )}
                         </button>
                       </td>
                     </tr>
@@ -332,7 +443,7 @@ const BusOperationPage: React.FC = () => {
           }}
         />
 
-        {selectedBusInfo && (
+        {selectedBusInfo && showPostDispatchModal && (
           <PostDispatchModal
             show={showPostDispatchModal}
             onClose={() => {
@@ -340,7 +451,26 @@ const BusOperationPage: React.FC = () => {
               setSelectedBusInfo(null);
             }}
             busInfo={selectedBusInfo}
-            onSave={handleSavePostDispatch} // <-- pass the handler as a prop
+            onSave={handleSavePostDispatch}
+          />
+        )}
+
+        {selectedBusInfo && showVehicleCheckModal && (
+          <VehicleCheckModal
+            show={showVehicleCheckModal}
+            onClose={() => {
+              setShowVehicleCheckModal(false);
+              setSelectedBusInfo(null);
+            }}
+            busInfo={{
+              busAssignmentID: selectedBusInfo.BusAssignmentID,
+              busTripID: selectedBusInfo.RegularBusAssignment?.LatestBusTrip?.BusTripID ?? '',
+              busNumber: selectedBusInfo.busLicensePlate ?? '',
+              driver: selectedBusInfo.driverName ?? '',
+              conductor: selectedBusInfo.conductorName ?? '',
+              route: selectedBusInfo.Route?.RouteName ?? 'No Route',
+            }}
+            onSave={handleSaveVehicleCheck}
           />
         )}
 

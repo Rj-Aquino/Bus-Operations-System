@@ -1,13 +1,30 @@
+import { authenticatedFetch } from '@/lib/authenticatedFetch';
 import { RENTAL_REQUESTS_URL } from '@/lib/urls';
 
+// ✅ Fetch all rental requests
+export const fetchAllRentalRequests = async () => {
+  try {
+    const res = await authenticatedFetch(RENTAL_REQUESTS_URL, {
+      cache: 'no-store',
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to fetch rental requests');
+    }
+
+    return await res.json();
+  } catch (error) {
+    console.error('Error fetching rental requests:', error);
+    throw error;
+  }
+};
+
 // ✅ Fetch rental requests filtered by status
-export const fetchRentalRequestsByStatus = async (token: string, status: string) => {
+export const fetchRentalRequestsByStatus = async (status: string) => {
   try {
     const url = `${RENTAL_REQUESTS_URL}?status=${encodeURIComponent(status)}`;
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
+    const res = await authenticatedFetch(url, {
       cache: 'no-store',
     });
 
@@ -26,11 +43,10 @@ export const fetchRentalRequestsByStatus = async (token: string, status: string)
 // ✅ Create a new rental request
 export const createRentalRequest = async (token: string, data: any) => {
   try {
-    const res = await fetch(RENTAL_REQUESTS_URL, {
+    const res = await authenticatedFetch(RENTAL_REQUESTS_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(data),
     });
@@ -60,11 +76,13 @@ export const updateRentalRequest = async (
   }
 ) => {
   try {
-    const res = await fetch(`${RENTAL_REQUESTS_URL}/${rentalRequestId}`, {
+    // 🔍 DEBUG: Log the payload BEFORE sending
+    console.log('🚀 Sending payload to backend:', JSON.stringify(payload, null, 2));
+    
+    const res = await authenticatedFetch(`${RENTAL_REQUESTS_URL}/${rentalRequestId}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(payload),
     });

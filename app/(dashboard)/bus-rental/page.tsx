@@ -2,8 +2,15 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Calculator, Bus, User, Info, Receipt, Calendar, MapPin, Clock } from "lucide-react";
+import Swal from "sweetalert2";
 import styles from "./bus-rental.module.css";
 import { getBackendBaseURL, fetchBackendToken } from "@/lib/backend";
+import { fetchAllRentalRequests } from "@/lib/apiCalls/rental-request";
+import { fetchRentBusesWithToken } from "@/lib/apiCalls/external"; // Import the new function
+import LocationPickerModal from "@/components/modal/Location-Picker/LocationPickerModal";
+import SuccessPageModal from "@/components/modal/Success-Page-Modal/SuccessPageModal";
+import ValidIdModal from "@/components/modal/Valid-ID-Modal/ValidIdModal";
+import { validateRequestLocations } from "@/lib/apiCalls/vicinity-validator";
 
 /* ---- Types ---- */
 type BusType = "Aircon" | "Non-Aircon";
@@ -16,29 +23,71 @@ interface Bus {
   available: boolean;
 }
 
-/* ---- Initial (mock) bus list ---- */
-const INITIAL_BUSES: Bus[] = [
-  { id: "B101", name: "Bus 101", type: "Aircon", capacity: 45, available: true },
-  { id: "B202", name: "Bus 202", type: "Non-Aircon", capacity: 40, available: true },
-  { id: "B303", name: "Bus 303", type: "Aircon", capacity: 50, available: false }, // unavailable example
-];
+interface RentalSummary {
+  requestId: string;
+  customerName: string;
+  contact: string;
+  email: string;
+  homeAddress: string;
+  validIdType: string;
+  validIdNumber: string;
+  validIdImage: string | null;
+  busType: string;
+  busName: string;
+  rentalDate: string;
+  duration: string;
+  distance: string;
+  passengers: string;
+  destination: string;
+  pickupLocation: string;
+  totalPrice: string;
+  note?: string;
+}
 
 export default function BusRentalPage() {
   // form state
   const [customerName, setCustomerName] = useState("");
   const [showSummaryModal, setShowSummaryModal] = useState(false);
   const [contact, setContact] = useState(""); // numeric-only
+  const [email, setEmail] = useState("");
+  const [homeAddress, setHomeAddress] = useState("");
+  const [validIdType, setValidIdType] = useState("");
+  const [validIdNumber, setValidIdNumber] = useState("");
+  const [validIdImage, setValidIdImage] = useState<File | null>(null);
+  const [validIdImagePreview, setValidIdImagePreview] = useState<string | null>(null);
+  const [showValidIdModal, setShowValidIdModal] = useState(false);
   const [busType, setBusType] = useState<BusType | "">("");
   const [selectedBusId, setSelectedBusId] = useState("");
   const [rentalDate, setRentalDate] = useState("");
-  const [duration, setDuration] = useState(""); // days
-  const [distance, setDistance] = useState(""); // km
+  const [endDate, setEndDate] = useState(""); // end date for date range
+  const [duration, setDuration] = useState(""); // days (calculated from date range)
+  const [distance, setDistance] = useState(""); // km (auto-calculated)
   const [passengers, setPassengers] = useState(""); // optional for extra fees
   const [destination, setDestination] = useState("");
   const [pickupLocation, setPickupLocation] = useState("");
+  const [note, setNote] = useState(""); // new note field
 
-  // local buses (simulate backend)
-  const [buses, setBuses] = useState<Bus[]>(INITIAL_BUSES);
+  // coordinates for selected locations (optional)
+  const [pickupLat, setPickupLat] = useState("");
+  const [pickupLng, setPickupLng] = useState("");
+  const [destLat, setDestLat] = useState("");
+  const [destLng, setDestLng] = useState("");
+
+  // AddStopModal toggles
+  const [showPickupModal, setShowPickupModal] = useState(false);
+  const [showDestinationModal, setShowDestinationModal] = useState(false);
+
+  // Success Modal State
+  const [showSuccessModal, setShowSuccessModal] = useState(false);
+  const [rentalSummary, setRentalSummary] = useState<RentalSummary | null>(null);
+
+  // local buses - starts empty, will be populated from API
+  const [buses, setBuses] = useState<Bus[]>([]);
+  const [loadingBuses, setLoadingBuses] = useState(false);
+
+  // Booked dates state for routing checker
+  const [bookedDates, setBookedDates] = useState<Array<{ startDate: string; endDate: string }>>([]);
+  const [loadingBookedDates, setLoadingBookedDates] = useState(false);
 
   // UI state
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -48,6 +97,246 @@ export default function BusRentalPage() {
 
   // min date (today) to prevent picking the past
   const today = useMemo(() => new Date().toISOString().split("T")[0], []);
+
+  // Haversine formula to calculate distance between two coordinates
+  const calculateDistance = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+    const R = 6371; // Earth's radius in kilometers
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = 
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    const distance = R * c;
+    return Math.round(distance); // Round to nearest km
+  };
+
+  // Check if a date range conflicts with booked dates (Routing Checker)
+  const isDateRangeBooked = (checkStartDate: string, checkEndDate: string): boolean => {
+    if (!checkStartDate || !checkEndDate) return false;
+    
+    console.log('Checking date range:', checkStartDate, 'to', checkEndDate);
+    console.log('Against booked dates:', bookedDates);
+    
+    // Normalize dates to midnight UTC to avoid timezone issues
+    const start = new Date(checkStartDate + 'T00:00:00');
+    const end = new Date(checkEndDate + 'T00:00:00');
+    
+    const hasConflict = bookedDates.some(booking => {
+      const bookedStart = new Date(booking.startDate + 'T00:00:00');
+      const bookedEnd = new Date(booking.endDate + 'T00:00:00');
+      
+      // Check if date ranges overlap
+      const overlaps = (start <= bookedEnd && end >= bookedStart);
+      
+      if (overlaps) {
+        console.log('CONFLICT DETECTED!');
+        console.log('Selected:', start.toISOString(), 'to', end.toISOString());
+        console.log('Booked:', bookedStart.toISOString(), 'to', bookedEnd.toISOString());
+      }
+      
+      return overlaps;
+    });
+    
+    console.log('Has conflict:', hasConflict);
+    return hasConflict;
+  };
+
+  // Check if a single date is booked
+  const isDateBooked = (checkDate: string): boolean => {
+    if (!checkDate) return false;
+    
+    const date = new Date(checkDate);
+    
+    return bookedDates.some(booking => {
+      const bookedStart = new Date(booking.startDate);
+      const bookedEnd = new Date(booking.endDate);
+      
+      return (date >= bookedStart && date <= bookedEnd);
+    });
+  };
+
+  // Handle start date change with validation
+  const handleStartDateChange = (newDate: string) => {
+    if (selectedBusId && isDateBooked(newDate)) {
+      setNotification({
+        type: 'error',
+        message: `The date ${new Date(newDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} is already booked for this bus. Please select a different date.`
+      });
+      setRentalDate('');
+      setEndDate('');
+      setDuration('');
+      return;
+    }
+    setRentalDate(newDate);
+    // Clear end date if it would create a conflict
+    if (endDate && isDateRangeBooked(newDate, endDate)) {
+      setEndDate('');
+      setDuration('');
+    }
+  };
+
+  // Handle end date change with validation
+  const handleEndDateChange = (newDate: string) => {
+    if (selectedBusId && rentalDate && isDateRangeBooked(rentalDate, newDate)) {
+      setNotification({
+        type: 'error',
+        message: 'The selected date range conflicts with an existing booking. Please choose different dates.'
+      });
+      setEndDate('');
+      setDuration('');
+      return;
+    }
+    setEndDate(newDate);
+  };
+
+  // Auto-calculate distance when pickup and destination coordinates are available
+  useEffect(() => {
+    if (pickupLat && pickupLng && destLat && destLng) {
+      const lat1 = parseFloat(pickupLat);
+      const lon1 = parseFloat(pickupLng);
+      const lat2 = parseFloat(destLat);
+      const lon2 = parseFloat(destLng);
+      
+      if (!isNaN(lat1) && !isNaN(lon1) && !isNaN(lat2) && !isNaN(lon2)) {
+        const calculatedDistance = calculateDistance(lat1, lon1, lat2, lon2);
+        setDistance(calculatedDistance.toString());
+      }
+    }
+  }, [pickupLat, pickupLng, destLat, destLng]);
+
+  // Auto-calculate duration when date range is selected
+  useEffect(() => {
+    if (rentalDate && endDate) {
+      const start = new Date(rentalDate);
+      const end = new Date(endDate);
+      const diffTime = end.getTime() - start.getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      
+      if (diffDays >= 1) {
+        setDuration(diffDays.toString());
+      } else {
+        setDuration("");
+      }
+    } else if (rentalDate && !endDate) {
+      setDuration("");
+    }
+  }, [rentalDate, endDate]);
+
+  // Fetch available rental buses from API when busType, rentalDate, or duration changes
+  useEffect(() => {
+    const fetchAvailableBuses = async () => {
+      // Only fetch if we have the minimum required data
+      if (!busType) {
+        setBuses([]);
+        return;
+      }
+
+      setLoadingBuses(true);
+      try {
+        const token = await fetchBackendToken();
+        if (!token) {
+          throw new Error('Authentication failed');
+        }
+
+        // Call the rental buses API with filters
+        const fetchedBuses = await fetchRentBusesWithToken(
+          token,
+          busType, // busType filter
+          rentalDate || undefined, // startDate (optional)
+          duration ? parseInt(duration, 10) : undefined // duration (optional)
+        );
+
+        console.log('Fetched rental buses:', fetchedBuses);
+
+        // Map API response to Bus interface
+        const mappedBuses: Bus[] = (fetchedBuses || []).map((bus: any) => ({
+          id: bus.busId || bus.id,
+          name: bus.license_plate || bus.body_number || `Bus ${bus.busId}`,
+          type: bus.type as BusType,
+          capacity: bus.capacity || 0,
+          available: true // All fetched buses are considered available for rental
+        }));
+
+        setBuses(mappedBuses);
+        
+        // Clear selected bus if it's no longer in the list
+        if (selectedBusId && !mappedBuses.find(b => b.id === selectedBusId)) {
+          setSelectedBusId("");
+        }
+      } catch (error) {
+        console.error('Error fetching rental buses:', error);
+        setNotification({
+          type: 'error',
+          message: 'Failed to load available buses. Please try again.'
+        });
+        setBuses([]);
+      } finally {
+        setLoadingBuses(false);
+      }
+    };
+
+    fetchAvailableBuses();
+  }, [busType, rentalDate, duration]); // Re-fetch when these change
+
+  // Fetch booked dates for selected bus (Routing Checker)
+  useEffect(() => {
+    const fetchBookedDates = async () => {
+      if (!selectedBusId) {
+        setBookedDates([]);
+        return;
+      }
+
+      setLoadingBookedDates(true);
+      try {
+        // Fetch all rental requests
+        const result = await fetchAllRentalRequests();
+        
+        console.log('All rental requests:', result);
+        
+        // Filter by selected bus and get APPROVED bookings only (Pending requests don't block availability)
+        const busRentals = (result.data || result || []).filter((rental: any) => {
+          const status = rental.Status || rental.status;
+          // Extract BusID from nested structure: RentalRequest → RentalBusAssignment → BusAssignment → BusID
+          const busId = rental.RentalBusAssignment?.BusAssignment?.BusID;
+          const isMatch = busId === selectedBusId && status === 'Approved';
+          if (busId === selectedBusId) {
+            console.log('Checking rental:', rental, 'Status:', status, 'Match:', isMatch);
+          }
+          return isMatch;
+        });
+        
+        console.log('Filtered rentals for bus:', selectedBusId, busRentals);
+        
+        // Extract date ranges from rental requests
+        const dateRanges = busRentals.map((rental: any) => {
+          const rentalDate = rental.RentalDate || rental.rentalDate;
+          const duration = rental.Duration || rental.duration || 1;
+          
+          const startDate = new Date(rentalDate);
+          const endDate = new Date(startDate);
+          endDate.setDate(endDate.getDate() + duration - 1); // Include the last day
+          
+          return {
+            startDate: startDate.toISOString().split('T')[0],
+            endDate: endDate.toISOString().split('T')[0],
+            requestId: rental.RentalRequestID || rental.rentalRequestId || 'N/A'
+          };
+        });
+        
+        console.log('Booked date ranges:', dateRanges);
+        setBookedDates(dateRanges);
+      } catch (error) {
+        console.error('Error fetching booked dates:', error);
+        setBookedDates([]);
+      } finally {
+        setLoadingBookedDates(false);
+      }
+    };
+
+    fetchBookedDates();
+  }, [selectedBusId]);
 
   // sanitize numeric-only inputs (contact, duration, distance, passengers)
   const handleNumericChange = (setter: (v: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -60,15 +349,38 @@ export default function BusRentalPage() {
     setter(e.target.value);
   };
 
-  // available buses filtered by selected type and availability
-  const filteredBuses = useMemo(() => {
-    return buses.filter((b) => b.available && (!busType || b.type === busType));
-  }, [buses, busType]);
+  // No need to filter buses - already filtered by API
+  const filteredBuses = buses;
 
   // Get selected bus details
   const selectedBus = useMemo(() => {
     return buses.find((b) => b.id === selectedBusId) || null;
   }, [buses, selectedBusId]);
+
+  // Check capacity in real-time and show warning
+  const capacityWarning = useMemo(() => {
+    if (!selectedBus || !passengers) return null;
+    const passengerCount = parseInt(passengers, 10);
+    if (isNaN(passengerCount) || passengerCount <= 0) return null;
+    
+    if (passengerCount > selectedBus.capacity) {
+      return {
+        type: 'error' as const,
+        message: `⚠️ Exceeds capacity by ${passengerCount - selectedBus.capacity} passenger${passengerCount - selectedBus.capacity > 1 ? 's' : ''}!`
+      };
+    } else if (passengerCount === selectedBus.capacity) {
+      return {
+        type: 'warning' as const,
+        message: '✓ At maximum capacity'
+      };
+    } else if (passengerCount >= selectedBus.capacity * 0.9) {
+      return {
+        type: 'info' as const,
+        message: `✓ ${selectedBus.capacity - passengerCount} seat${selectedBus.capacity - passengerCount > 1 ? 's' : ''} remaining`
+      };
+    }
+    return null;
+  }, [selectedBus, passengers]);
 
   // Price calculation (breakdown)
   const [priceBreakdown, setPriceBreakdown] = useState({
@@ -167,25 +479,30 @@ export default function BusRentalPage() {
   };
 
   const isFormReady = useMemo(() => {
-  return (
-    customerName.trim() &&
-    contact.trim() &&
-    /^\d{7,15}$/.test(contact) &&
-    busType &&
-    selectedBusId &&
-    rentalDate &&
-    rentalDate >= today &&
-    parseInt(duration || "0", 10) >= 1 &&
-    destination.trim() &&
-    pickupLocation.trim() &&
-    parseInt(distance || "0", 10) > 0 &&
-    parseInt(passengers || "0", 10) > 0
-  );
-}, [
-  customerName, contact, busType, selectedBusId, rentalDate,
-  duration, destination, pickupLocation, distance, passengers, today
-]);
-
+    // Check if there's a date conflict
+    const hasDateConflict = rentalDate && endDate && selectedBusId && isDateRangeBooked(rentalDate, endDate);
+    
+    return (
+      customerName.trim() &&
+      contact.trim() &&
+      /^\d{7,15}$/.test(contact) &&
+      busType &&
+      selectedBusId &&
+      rentalDate &&
+      endDate &&
+      rentalDate >= today &&
+      parseInt(duration || "0", 10) >= 1 &&
+      destination.trim() &&
+      pickupLocation.trim() &&
+      parseInt(distance || "0", 10) > 0 &&
+      parseInt(passengers || "0", 10) > 0 &&
+      price > 0 &&
+      !hasDateConflict  // IMPORTANT: Block if dates conflict
+    );
+  }, [
+    customerName, contact, busType, selectedBusId, rentalDate, endDate,
+    duration, destination, pickupLocation, distance, passengers, today, price, bookedDates
+  ]);
 
   // validation
   const validateForm = () => {
@@ -193,14 +510,29 @@ export default function BusRentalPage() {
     if (!customerName.trim()) newErrors.customerName = "Customer name is required.";
     if (!contact.trim()) newErrors.contact = "Contact number is required.";
     else if (!/^\d{7,15}$/.test(contact)) newErrors.contact = "Contact must be digits (7–15).";
+    if (!email.trim()) newErrors.email = "Email is required.";
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) newErrors.email = "Please enter a valid email address.";
+    if (!homeAddress.trim()) newErrors.homeAddress = "Home address is required.";
+    if (!validIdType.trim()) newErrors.validIdType = "Valid ID type is required.";
+    if (!validIdNumber.trim()) newErrors.validIdNumber = "Valid ID number is required.";
+    if (!validIdImage) newErrors.validIdImage = "Valid ID image is required.";
     if (!busType) newErrors.busType = "Please select a bus type.";
     if (!selectedBusId) newErrors.selectedBusId = "Please select an available bus.";
-    else {
-      const b = buses.find((x) => x.id === selectedBusId);
-      if (!b || !b.available) newErrors.selectedBusId = "Selected bus is not available.";
-    }
     if (!rentalDate) newErrors.rentalDate = "Rental date is required.";
     if (rentalDate && rentalDate < today) newErrors.rentalDate = "Rental date cannot be in the past.";
+    
+    // Check for date conflicts (Routing Checker) - CRITICAL VALIDATION
+    if (rentalDate && endDate && selectedBusId) {
+      console.log('Validating dates in form submission...');
+      if (isDateRangeBooked(rentalDate, endDate)) {
+        console.log('FORM VALIDATION BLOCKED: Date conflict detected!');
+        newErrors.rentalDate = "❌ BOOKING CONFLICT: This bus is already booked for the selected dates. Please choose different dates.";
+        newErrors.endDate = "The selected date range overlaps with an existing booking.";
+      }
+    } else if (!endDate) {
+      newErrors.endDate = "End date is required.";
+    }
+    
     if (!duration || parseInt(duration || "0", 10) < 1) newErrors.duration = "Duration must be at least 1 day.";
     if (!destination.trim()) newErrors.destination = "Destination is required.";
     if (!pickupLocation.trim()) newErrors.pickupLocation = "Pickup location is required.";
@@ -214,37 +546,94 @@ export default function BusRentalPage() {
     if (!passengers) {
       newErrors.passengers = "Passengers is Required.";
     } else if (parseInt(passengers, 10) <= 0) {
-      newErrors.passengers = "Passengers must be greated than 0.";
+      newErrors.passengers = "Passengers must be greater than 0.";
+    } else if (selectedBusId) {
+      // Check if passengers exceed bus capacity
+      const selectedBus = buses.find((b) => b.id === selectedBusId);
+      if (selectedBus && parseInt(passengers, 10) > selectedBus.capacity) {
+        newErrors.passengers = `Number of passengers (${passengers}) exceeds bus capacity (${selectedBus.capacity} seats).`;
+      }
     }
-    
 
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
   const getMissingFields = () => {
-  const missing: string[] = [];
+    const missing: string[] = [];
 
-  if (!customerName.trim()) missing.push("Customer Name is required.");
-  if (!contact.trim()) missing.push("Contact Number is required.");
-  else if (!/^\d{7,15}$/.test(contact)) missing.push("Contact Number must be 7–15 digits.");
-  if (!busType) missing.push("Bus Type must be selected.");
-  if (!selectedBusId) missing.push("Available Bus must be selected.");
-  else {
-    const bus = buses.find((b) => b.id === selectedBusId);
-    if (!bus || !bus.available) missing.push("Selected Bus is not available.");
-  }
-  if (!rentalDate) missing.push("Rental Date is required.");
-  else if (rentalDate < today) missing.push("Rental Date must be today or in the future.");
-  if (!duration || parseInt(duration || "0", 10) < 1) missing.push("Duration must be at least 1 day.");
-  if (!distance || parseInt(distance || "0", 10) <= 0) missing.push("Distance must be greater than 0 km.");
-  if (!passengers || parseInt(passengers || "0", 10) <= 0) missing.push("Passengers must be greater than 0.");
-  if (!destination.trim()) missing.push("Destination is required.");
-  if (!pickupLocation.trim()) missing.push("Pickup Location is required.");
+    if (!customerName.trim()) missing.push("Customer Name is required.");
+    if (!contact.trim()) missing.push("Contact Number is required.");
+    else if (!/^\d{7,15}$/.test(contact)) missing.push("Contact Number must be 7–15 digits.");
+    if (!email.trim()) missing.push("Email is required.");
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) missing.push("Email must be valid.");
+    if (!homeAddress.trim()) missing.push("Home Address is required.");
+    if (!validIdType.trim()) missing.push("Valid ID Type is required.");
+    if (!validIdNumber.trim()) missing.push("Valid ID Number is required.");
+    if (!validIdImage) missing.push("Valid ID Image is required.");
+    if (!busType) missing.push("Bus Type must be selected.");
+    if (!selectedBusId) missing.push("Available Bus must be selected.");
+    if (!rentalDate) missing.push("Rental Date is required.");
+    else if (rentalDate < today) missing.push("Rental Date must be today or in the future.");
+    if (!duration || parseInt(duration || "0", 10) < 1) missing.push("Duration must be at least 1 day.");
+    if (!distance || parseInt(distance || "0", 10) <= 0) missing.push("Distance must be greater than 0 km.");
+    if (!passengers || parseInt(passengers || "0", 10) <= 0) {
+      missing.push("Passengers must be greater than 0.");
+    } else if (selectedBusId) {
+      const selectedBus = buses.find((b) => b.id === selectedBusId);
+      if (selectedBus && parseInt(passengers || "0", 10) > selectedBus.capacity) {
+        missing.push(`Number of passengers (${passengers}) exceeds bus capacity (${selectedBus.capacity} seats).`);
+      }
+    }
+    if (!destination.trim()) missing.push("Destination is required.");
+    if (!pickupLocation.trim()) missing.push("Pickup Location is required.");
+    if (!price || price <= 0) missing.push("Price must be calculated. Fill all fields and wait for calculation.");
 
-  return missing;
-};
+    return missing;
+  };
 
+  // Handlers to use AddStopModal as a location picker
+  const handlePickupCreate = async (stop: { name: string; latitude: string; longitude: string }) => {
+    setPickupLocation(stop.name || `${stop.latitude}, ${stop.longitude}`);
+    setPickupLat(stop.latitude || "");
+    setPickupLng(stop.longitude || "");
+    return true;
+  };
+
+  const handleDestinationCreate = async (stop: { name: string; latitude: string; longitude: string }) => {
+    setDestination(stop.name || `${stop.latitude}, ${stop.longitude}`);
+    setDestLat(stop.latitude || "");
+    setDestLng(stop.longitude || "");
+    return true;
+  };
+
+  // Reset form function
+  const resetForm = () => {
+    setCustomerName("");
+    setContact("");
+    setEmail("");
+    setHomeAddress("");
+    setValidIdType("");
+    setValidIdNumber("");
+    setValidIdImage(null);
+    setValidIdImagePreview(null);
+    setBusType("");
+    setSelectedBusId("");
+    setRentalDate("");
+    setEndDate("");
+    setDuration("");
+    setDistance("");
+    setPassengers("");
+    setDestination("");
+    setPickupLocation("");
+    setPickupLat("");
+    setPickupLng("");
+    setDestLat("");
+    setDestLng("");
+    setNote("");
+    setPriceBreakdown({ baseRate: 0, durationFee: 0, distanceFee: 0, extraFees: 0, total: 0 });
+    setErrors({});
+  };
 
   // submit (make API call to backend)
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -252,52 +641,110 @@ export default function BusRentalPage() {
     setNotification({ type: null });
     setErrors({});
 
-    if (!validateForm()) return;
-    setShowSummaryModal(true);
+    console.log('=== FORM SUBMISSION ATTEMPT ===');
+    console.log('Selected Bus ID:', selectedBusId);
+    console.log('Date Range:', rentalDate, 'to', endDate);
+    console.log('Booked Dates:', bookedDates);
 
-    // recompute price server-side-style to prevent tampered price submission
-    const recomputedPrice =
-      (busType === "Aircon" ? 5000 : 3000) +
-      (parseInt(duration || "0", 10) || 0) * 1000 +
-      (parseInt(distance || "0", 10) || 0) * 10 +
-      ((parseInt(passengers || "0", 10) || 0) > 40 ? 500 : 0);
-
-    if (recomputedPrice !== price) {
-      setErrors({ price: "Price mismatch. Please recalculate." });
+    if (!validateForm()) {
+      console.log('Form validation FAILED');
+      console.log('Errors:', errors);
+      setNotification({
+        type: 'error',
+        message: 'Please fix the errors before submitting. Check for date conflicts.'
+      });
       return;
+    }
+
+    // Validate vicinity if coordinates are available
+    if (pickupLat && pickupLng && destLat && destLng) {
+      const lat1 = parseFloat(pickupLat);
+      const lon1 = parseFloat(pickupLng);
+      const lat2 = parseFloat(destLat);
+      const lon2 = parseFloat(destLng);
+      
+      if (!isNaN(lat1) && !isNaN(lon1) && !isNaN(lat2) && !isNaN(lon2)) {
+        setLoading(true);
+        setNotification({
+          type: 'error',
+          message: 'Validating service area...'
+        });
+        
+        try {
+          const vicinityValidation = await validateRequestLocations(lat1, lon1, lat2, lon2);
+          
+          if (!vicinityValidation.isValid) {
+            setLoading(false);
+            
+            // Show rejection reason to user
+            await Swal.fire({
+              icon: 'error',
+              title: 'Request Cannot Be Processed',
+              html: `
+                <p style="text-align: left; margin-bottom: 1rem;">Your rental request has been <strong>automatically rejected</strong> because:</p>
+                <ul style="text-align: left; color: #dc2626; padding-left: 1.5rem;">
+                  ${vicinityValidation.reasons.map(reason => `<li>${reason}</li>`).join('')}
+                </ul>
+                <p style="text-align: left; margin-top: 1rem; font-size: 0.875rem; color: #6b7280;">
+                  Please select locations from our predefined service areas or contact support for assistance.
+                </p>
+              `,
+              confirmButtonText: 'Understood',
+              confirmButtonColor: '#dc2626'
+            });
+            
+            return;
+          }
+        } catch (error) {
+          console.error('Vicinity validation error:', error);
+        } finally {
+          setLoading(false);
+        }
+      }
     }
 
     setLoading(true);
 
     try {
-      // Authenticate and get token
       const token = await fetchBackendToken();
       if (!token) {
         throw new Error('Authentication failed');
       }
 
-      // Prepare rental request data
-      const rentalData = {
-        CustomerName: customerName.trim(),
-        CustomerContact: contact.trim(),
-        PickupLocation: pickupLocation.trim(),
-        DropoffLocation: destination.trim(),
-        NumberOfPassengers: parseInt(passengers, 10),
-        PickupDateAndTime: new Date(rentalDate).toISOString(),
-        ExpectedArrivalTime: null, // Optional field
-        SpecialRequirements: `Bus Type: ${busType}, Duration: ${duration} days, Distance: ${distance}km, Total Price: ${formatCurrency(price)}`,
-        Status: "Pending"
-      };
+      const formData = new FormData();
+      
+      formData.append('CustomerName', customerName.trim());
+      formData.append('CustomerContact', contact.trim());
+      formData.append('CustomerEmail', email.trim());
+      formData.append('HomeAddress', homeAddress.trim());
+      formData.append('IDType', validIdType.trim());
+      formData.append('IDNumber', validIdNumber.trim());
+      
+      if (validIdImage) {
+        formData.append('IDImage', validIdImage);
+      }
+      
+      formData.append('PickupLocation', pickupLocation.trim());
+      formData.append('DropoffLocation', destination.trim());
+      formData.append('RouteName', `${pickupLocation.trim()} to ${destination.trim()}`);
+      formData.append('NumberOfPassengers', passengers);
+      formData.append('RentalDate', new Date(rentalDate).toISOString());
+      formData.append('Duration', duration);
+      formData.append('DistanceKM', distance);
+      formData.append('TotalRentalAmount', price.toString());
+      formData.append('BusID', selectedBusId);
+      formData.append('SpecialRequirements', `Bus Type: ${busType}, Note: ${note}`);
+      
+      if (pickupLat) formData.append('Pickuplatitude', pickupLat);
+      if (pickupLng) formData.append('Pickuplongitude', pickupLng);
+      if (destLat) formData.append('Dropofflatitude', destLat);
+      if (destLng) formData.append('Dropofflongitude', destLng);
 
-      // Make API call
       const baseURL = getBackendBaseURL();
       const response = await fetch(`${baseURL}/api/rental-request`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        credentials: 'include', // Include cookies for authentication
-        body: JSON.stringify(rentalData)
+        credentials: 'include',
+        body: formData
       });
 
       if (!response.ok) {
@@ -307,27 +754,32 @@ export default function BusRentalPage() {
 
       const createdRequest = await response.json();
 
-      // mark bus unavailable locally (simulate backend update)
-      setBuses((prev) => prev.map((b) => (b.id === selectedBusId ? { ...b, available: false } : b)));
+      const selectedBusData = buses.find((b) => b.id === selectedBusId);
 
-      // success
-      setNotification({ 
-        type: "success", 
-        message: `Rental request submitted successfully! Request ID: ${createdRequest.RentalRequestID}` 
-      });
+      const summary: RentalSummary = {
+        requestId: createdRequest.RentalRequestID || 'N/A',
+        customerName,
+        contact,
+        email,
+        homeAddress,
+        validIdType,
+        validIdNumber,
+        validIdImage: validIdImagePreview,
+        busType,
+        busName: selectedBusData?.name || 'N/A',
+        rentalDate,
+        duration,
+        distance,
+        passengers,
+        destination,
+        pickupLocation,
+        totalPrice: price.toString(),
+        note: note || undefined,
+      };
 
-      // reset form
-      setCustomerName("");
-      setContact("");
-      setBusType("");
-      setSelectedBusId("");
-      setRentalDate("");
-      setDuration("");
-      setDistance("");
-      setPassengers("");
-      setDestination("");
-      setPickupLocation("");
-      setPriceBreakdown({ baseRate: 0, durationFee: 0, distanceFee: 0, extraFees: 0, total: 0 });
+      setRentalSummary(summary);
+      setShowSuccessModal(true);
+      resetForm();
       
     } catch (err) {
       console.error('Rental request error:', err);
@@ -337,7 +789,6 @@ export default function BusRentalPage() {
       });
     } finally {
       setLoading(false);
-      setShowSummaryModal(false);
     }
   };
 
@@ -345,9 +796,9 @@ export default function BusRentalPage() {
     if (notification.type) {
       const timer = setTimeout(() => {
         setNotification({ type: null });
-      }, 4000); // disappears after 4 seconds
+      }, 4000);
 
-      return () => clearTimeout(timer); // cleanup if notification changes
+      return () => clearTimeout(timer);
     }
   }, [notification.type]);
 
@@ -355,40 +806,45 @@ export default function BusRentalPage() {
     <div className={styles.wideCard}>
       <div className={styles.cardBody}>
 
-          {/* Notification Top-Right */}
-          {notification.type && (
-            <div
-              style={{
-                position: "fixed",
-                top: 20,
-                right: 20,
-                minWidth: 250,
-                padding: "12px 16px",
-                borderRadius: 8,
-                background: notification.type === "success" ? "#ecfdf5" : "#fee2e2",
-                color: notification.type === "success" ? "#065f46" : "#991b1b",
-                boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
-                zIndex: 9999,
-                transition: "opacity 0.3s ease",
-              }}
-            >
-              {notification.message}
-            </div>
-          )}
+        {notification.type && (
+          <div
+            style={{
+              position: "fixed",
+              top: 20,
+              right: 20,
+              minWidth: 250,
+              padding: "12px 16px",
+              borderRadius: 8,
+              background: notification.type === "success" ? "#ecfdf5" : "#fee2e2",
+              color: notification.type === "success" ? "#065f46" : "#991b1b",
+              boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
+              zIndex: 9999,
+              transition: "opacity 0.3s ease",
+            }}
+          >
+            {notification.message}
+          </div>
+        )}
+
+        <ValidIdModal
+          show={showValidIdModal}
+          onClose={() => setShowValidIdModal(false)}
+          validIdType={validIdType}
+          setValidIdType={setValidIdType}
+        />
 
         <h2 className={styles.stopTitle}>Bus Rental Request</h2>
         <p className={styles.description}>Fill out the form below to create a rental request.</p>
 
         <div className={styles.mainGrid}>
-          {/* ===== Left: Form ===== */}
           <form className={styles.formContainer} onSubmit={handleSubmit}>
+            {/* Customer Information Section - keeping existing code */}
             <div className={styles.sectionCard}>
               <h3 className={styles.sectionTitle}>
                 <User className={styles.sectionIcon} />
                 Customer Information
               </h3>
 
-              {/* Customer Name */}
               <div className={styles.fieldGrid}>
                 <div className={styles.inputGroup}>
                   <label className={styles.inputLabel}>Customer Name</label>
@@ -405,7 +861,6 @@ export default function BusRentalPage() {
                   )}
                 </div>
 
-                {/* Contact Number */}
                 <div className={styles.inputGroup}>
                   <label className={styles.inputLabel}>Contact Number</label>
                   <input
@@ -422,6 +877,167 @@ export default function BusRentalPage() {
                     </p>
                   )}
                 </div>
+
+                <div className={styles.inputGroup}>
+                  <label className={styles.inputLabel}>Email</label>
+                  <input
+                    type="email"
+                    className={`${styles.inputField} ${errors.email ? styles.inputFieldError : ""}`}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="email@example.com"
+                  />
+                  {errors.email && (
+                    <p className={styles.errorMessage}>
+                      <AlertCircle className={styles.errorIcon} /> {errors.email}
+                    </p>
+                  )}
+                </div>
+
+                <div className={styles.inputGroup}>
+                  <label className={styles.inputLabel}>Valid ID</label>
+                  <div
+                    className={`${styles.inputField} ${errors.validIdType ? styles.inputFieldError : ""}`}
+                    onClick={() => setShowValidIdModal(true)}
+                    style={{
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      backgroundColor: '#f9fafb'
+                    }}
+                  >
+                    <span style={{ color: validIdType ? '#374151' : '#9ca3af' }}>
+                      {validIdType || 'Click to select ID type'}
+                    </span>
+                    <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M6 9l3 3 3-3" />
+                    </svg>
+                  </div>
+                  {errors.validIdType && (
+                    <p className={styles.errorMessage}>
+                      <AlertCircle className={styles.errorIcon} /> {errors.validIdType}
+                    </p>
+                  )}
+                </div>
+
+                {validIdType && (
+                  <>
+                    <div className={styles.inputGroup} style={{ gridColumn: 'span 2' }}>
+                      <label className={styles.inputLabel}>ID Number</label>
+                      <input
+                        className={`${styles.inputField} ${errors.validIdNumber ? styles.inputFieldError : ""}`}
+                        value={validIdNumber}
+                        onChange={(e) => setValidIdNumber(e.target.value)}
+                        placeholder="Enter ID number"
+                      />
+                      {errors.validIdNumber && (
+                        <p className={styles.errorMessage}>
+                          <AlertCircle className={styles.errorIcon} /> {errors.validIdNumber}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className={styles.inputGroup} style={{ gridColumn: 'span 2' }}>
+                      <label className={styles.inputLabel}>Upload ID Picture</label>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              if (file.size > 5 * 1024 * 1024) {
+                                setErrors({ ...errors, validIdImage: 'Image size must be less than 5MB' });
+                                return;
+                              }
+                              if (!file.type.startsWith('image/')) {
+                                setErrors({ ...errors, validIdImage: 'Please upload a valid image file' });
+                                return;
+                              }
+                              setValidIdImage(file);
+                              
+                              const reader = new FileReader();
+                              reader.onloadend = () => {
+                                setValidIdImagePreview(reader.result as string);
+                                const newErrors = { ...errors };
+                                delete newErrors.validIdImage;
+                                setErrors(newErrors);
+                              };
+                              reader.readAsDataURL(file);
+                            }
+                          }}
+                          className={styles.inputField}
+                          style={{ padding: '0.5rem', cursor: 'pointer' }}
+                        />
+                        {errors.validIdImage && (
+                          <p className={styles.errorMessage}>
+                            <AlertCircle className={styles.errorIcon} /> {errors.validIdImage}
+                          </p>
+                        )}
+                        {validIdImagePreview && (
+                          <div style={{ 
+                            position: 'relative', 
+                            marginTop: '0.5rem',
+                            border: '2px solid #e5e7eb',
+                            borderRadius: '8px',
+                            padding: '0.75rem',
+                            backgroundColor: '#f9fafb'
+                          }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                              <span style={{ fontSize: '0.875rem', fontWeight: 500, color: '#059669' }}>✓ Image Uploaded</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setValidIdImage(null);
+                                  setValidIdImagePreview(null);
+                                }}
+                                style={{
+                                  padding: '0.25rem 0.75rem',
+                                  fontSize: '0.75rem',
+                                  backgroundColor: '#ef4444',
+                                  color: 'white',
+                                  border: 'none',
+                                  borderRadius: '4px',
+                                  cursor: 'pointer',
+                                  fontWeight: 500
+                                }}
+                              >
+                                Remove
+                              </button>
+                            </div>
+                            <img
+                              src={validIdImagePreview}
+                              alt="Valid ID Preview"
+                              style={{
+                                width: '100%',
+                                maxHeight: '300px',
+                                objectFit: 'contain',
+                                borderRadius: '4px',
+                                backgroundColor: 'white'
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className={styles.inputGroup} style={{ gridColumn: 'span 2' }}>
+                  <label className={styles.inputLabel}>Home Address</label>
+                  <input
+                    className={`${styles.inputField} ${errors.homeAddress ? styles.inputFieldError : ""}`}
+                    value={homeAddress}
+                    onChange={(e) => setHomeAddress(e.target.value)}
+                    placeholder="Full home address"
+                  />
+                  {errors.homeAddress && (
+                    <p className={styles.errorMessage}>
+                      <AlertCircle className={styles.errorIcon} /> {errors.homeAddress}
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -431,8 +1047,26 @@ export default function BusRentalPage() {
                 Rental Details
               </h3>
 
-              {/* Bus Type */}
+              {rentalDate && endDate && selectedBusId && isDateRangeBooked(rentalDate, endDate) && (
+                <div style={{
+                  padding: '1rem',
+                  backgroundColor: '#fee2e2',
+                  border: '2px solid #dc2626',
+                  borderRadius: '8px',
+                  marginBottom: '1rem',
+                  animation: 'pulse 2s infinite'
+                }}>
+                  <p style={{ margin: 0, color: '#991b1b', fontWeight: 700, fontSize: '1rem' }}>
+                    ⛔ BOOKING BLOCKED: The selected dates conflict with an existing booking!
+                  </p>
+                  <p style={{ margin: '0.5rem 0 0 0', color: '#7f1d1d', fontSize: '0.875rem' }}>
+                    Please select different dates or choose another bus.
+                  </p>
+                </div>
+              )}
+
               <div className={styles.fieldGrid}>
+                {/* Bus Type */}
                 <div className={styles.inputGroup}>
                   <label className={styles.inputLabel}>Bus Type</label>
                   <select
@@ -440,7 +1074,6 @@ export default function BusRentalPage() {
                     value={busType}
                     onChange={(e) => {
                       setBusType(e.target.value as BusType);
-                      // clear selected bus when type changes
                       setSelectedBusId("");
                     }}
                   >
@@ -455,22 +1088,42 @@ export default function BusRentalPage() {
                   )}
                 </div>
 
-                {/* Available Bus */}
+                {/* Available Bus with Loading State */}
                 <div className={styles.inputGroup}>
                   <label className={styles.inputLabel}>Available Bus</label>
                   <select
                     className={`${styles.selectField} ${errors.selectedBusId ? styles.selectFieldError : ""}`}
                     value={selectedBusId}
                     onChange={(e) => setSelectedBusId(e.target.value)}
+                    disabled={loadingBuses || !busType}
                   >
-                    <option value="">-- Select Bus --</option>
-                    {filteredBuses.length === 0 && <option value="">No available buses</option>}
-                    {filteredBuses.map((b) => (
+                    <option value="">
+                      {loadingBuses ? "Loading buses..." : !busType ? "Select bus type first" : "-- Select Bus --"}
+                    </option>
+                    {!loadingBuses && filteredBuses.length === 0 && busType && (
+                      <option value="">No buses available for selected criteria</option>
+                    )}
+                    {!loadingBuses && filteredBuses.map((b) => (
                       <option key={b.id} value={b.id}>
-                        {b.name} — {b.capacity} seats
+                        {b.name} – {b.capacity} seats
                       </option>
                     ))}
                   </select>
+                  {loadingBuses && (
+                    <p style={{ fontSize: '0.875rem', color: '#6b7280', marginTop: '0.5rem', fontStyle: 'italic' }}>
+                      🔄 Loading available buses based on your filters...
+                    </p>
+                  )}
+                  {!loadingBuses && busType && rentalDate && duration && filteredBuses.length > 0 && (
+                    <p style={{ fontSize: '0.875rem', color: '#059669', marginTop: '0.5rem', fontWeight: 500 }}>
+                      ✓ {filteredBuses.length} bus{filteredBuses.length > 1 ? 'es' : ''} available for selected dates
+                    </p>
+                  )}
+                  {selectedBusId && bookedDates.length > 0 && !loadingBookedDates && (
+                    <p style={{ fontSize: '0.875rem', color: '#f59e0b', marginTop: '0.5rem', fontWeight: 500 }}>
+                      ⚠️ This bus has existing bookings. Check available dates below.
+                    </p>
+                  )}
                   {errors.selectedBusId && (
                     <p className={styles.errorMessage}>
                       <AlertCircle className={styles.errorIcon} /> {errors.selectedBusId}
@@ -478,50 +1131,144 @@ export default function BusRentalPage() {
                   )}
                 </div>
 
-                {/* Rental Date */}
-                <div className={styles.inputGroup}>
-                  <label className={styles.inputLabel}>Rental Date</label>
-                  <input
-                    type="date"
-                    min={today}
-                    className={`${styles.inputField} ${errors.rentalDate ? styles.inputFieldError : ""}`}
-                    value={rentalDate}
-                    onChange={(e) => setRentalDate(e.target.value)}
-                  />
-                  {errors.rentalDate && (
+                {/* Rest of the rental details fields remain the same */}
+                {/* Date range, distance, destination, pickup location, passengers */}
+                
+                <div className={styles.inputGroup} style={{ gridColumn: 'span 2' }}>
+                  <label className={styles.inputLabel}>
+                    <Calendar size={16} style={{ display: 'inline-block', marginRight: '6px', verticalAlign: 'middle' }} />
+                    Rental Period (Start Date - End Date)
+                  </label>
+                  {selectedBusId && loadingBookedDates && (
+                    <p style={{ fontSize: '0.875rem', color: '#6b7280', marginBottom: '0.5rem', fontStyle: 'italic' }}>
+                      Loading booked dates for this bus...
+                    </p>
+                  )}
+                  {selectedBusId && bookedDates.length > 0 && !loadingBookedDates && (
+                    <div style={{ 
+                      fontSize: '0.875rem', 
+                      color: '#dc2626', 
+                      marginBottom: '0.5rem', 
+                      padding: '0.5rem', 
+                      backgroundColor: '#fee2e2', 
+                      borderRadius: '4px',
+                      border: '1px solid #fca5a5'
+                    }}>
+                      <AlertCircle size={14} style={{ display: 'inline-block', marginRight: '4px', verticalAlign: 'middle' }} />
+                      <strong>Booked dates:</strong> This bus has existing bookings. Some dates may be unavailable.
+                    </div>
+                  )}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '0.75rem', alignItems: 'center' }}>
+                    <div>
+                      <input
+                        type="date"
+                        min={today}
+                        max={endDate || undefined}
+                        className={`${styles.inputField} ${errors.rentalDate ? styles.inputFieldError : ""}`}
+                        value={rentalDate}
+                        onChange={(e) => handleStartDateChange(e.target.value)}
+                        placeholder="Start Date"
+                        disabled={loadingBookedDates || !selectedBusId}
+                        title={!selectedBusId ? "Please select a bus first" : "Select start date"}
+                      />
+                    </div>
+                    <span style={{ color: '#6b7280', fontWeight: 600 }}>to</span>
+                    <div>
+                      <input
+                        type="date"
+                        min={rentalDate || today}
+                        className={`${styles.inputField} ${errors.duration ? styles.inputFieldError : ""}`}
+                        value={endDate}
+                        onChange={(e) => handleEndDateChange(e.target.value)}
+                        placeholder="End Date"
+                        disabled={!rentalDate || loadingBookedDates}
+                      />
+                    </div>
+                  </div>
+                  {duration && (
+                    <p style={{ fontSize: '0.875rem', color: '#059669', marginTop: '0.5rem', fontWeight: 500 }}>
+                      <Clock size={14} style={{ display: 'inline-block', marginRight: '4px', verticalAlign: 'middle' }} />
+                      Duration: {duration} day{parseInt(duration) > 1 ? 's' : ''}
+                    </p>
+                  )}
+                  {selectedBusId && bookedDates.length > 0 && !loadingBookedDates && (
+                    <div style={{ 
+                      marginTop: '0.75rem', 
+                      padding: '0.75rem', 
+                      backgroundColor: '#fff7ed', 
+                      borderRadius: '6px',
+                      border: '1px solid #fed7aa'
+                    }}>
+                      <p style={{ fontSize: '0.8rem', fontWeight: 600, color: '#9a3412', marginBottom: '0.5rem' }}>
+                        📅 Unavailable Dates (Already Booked):
+                      </p>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                        {bookedDates.map((booking, idx) => (
+                          <p key={idx} style={{ fontSize: '0.75rem', color: '#9a3412', margin: 0 }}>
+                            • {new Date(booking.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} 
+                            {' '}-{' '}
+                            {new Date(booking.endDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                          </p>
+                        ))}
+                      </div>
+                      <p style={{ fontSize: '0.7rem', color: '#78350f', marginTop: '0.5rem', marginBottom: 0, fontStyle: 'italic' }}>
+                        💡 Tip: If you select a booked date, it will be automatically cleared.
+                      </p>
+                    </div>
+                  )}
+                  {selectedBusId && bookedDates.length === 0 && !loadingBookedDates && (
+                    <p style={{ fontSize: '0.875rem', color: '#059669', marginTop: '0.5rem', fontWeight: 500 }}>
+                      ✓ This bus has no existing bookings - all dates are available!
+                    </p>
+                  )}
+                  {rentalDate && endDate && selectedBusId && isDateRangeBooked(rentalDate, endDate) && (
+                    <div style={{ 
+                      marginTop: '0.5rem', 
+                      padding: '0.5rem', 
+                      backgroundColor: '#fee2e2', 
+                      borderRadius: '4px',
+                      border: '1px solid #fca5a5'
+                    }}>
+                      <p style={{ fontSize: '0.875rem', color: '#dc2626', margin: 0, fontWeight: 600 }}>
+                        ⚠️ Date Conflict: This bus is already booked for the selected dates!
+                      </p>
+                    </div>
+                  )}
+                  {(errors.rentalDate || errors.duration) && (
                     <p className={styles.errorMessage}>
-                      <AlertCircle className={styles.errorIcon} /> {errors.rentalDate}
+                      <AlertCircle className={styles.errorIcon} /> {errors.rentalDate || errors.duration}
                     </p>
                   )}
                 </div>
 
-                {/* Duration (days) */}
                 <div className={styles.inputGroup}>
-                  <label className={styles.inputLabel}>Duration (days)</label>
+                  <label className={styles.inputLabel}>
+                    <MapPin size={16} style={{ display: 'inline-block', marginRight: '6px', verticalAlign: 'middle' }} />
+                    Distance (km) <span style={{ fontSize: '0.8rem', color: '#6b7280', fontWeight: 400 }}>(Auto-calculated)</span>
+                  </label>
                   <input
-                    type="number"
-                    min={1}
-                    className={`${styles.inputField} ${errors.duration ? styles.inputFieldError : ""}`}
-                    value={duration}
-                    onChange={handleNumericChange(setDuration)}
-                  />
-                  {errors.duration && (
-                    <p className={styles.errorMessage}>
-                      <AlertCircle className={styles.errorIcon} /> {errors.duration}
-                    </p>
-                  )}
-                </div>
-
-                {/* Distance (km) */}
-                <div className={styles.inputGroup}>
-                  <label className={styles.inputLabel}>Distance (km)</label>
-                  <input
-                    type="number"
-                    min="1"
+                    type="text"
+                    readOnly
                     className={`${styles.inputField} ${errors.distance ? styles.inputFieldError : ""}`}
-                    value={distance}
-                    onChange={(e) => setDistance(e.target.value)}
+                    value={distance ? `${distance} km` : ''}
+                    placeholder={pickupLocation && destination ? "Calculating..." : "Select pickup and destination first"}
+                    style={{ 
+                      backgroundColor: distance && pickupLat && destLat ? '#f0fdf4' : '#f9fafb',
+                      cursor: 'not-allowed',
+                      color: distance ? '#059669' : '#6b7280'
+                    }}
+                    title="Distance is automatically calculated when you select pickup and destination locations"
                   />
+                  {distance && pickupLat && destLat && (
+                    <p style={{ fontSize: '0.75rem', color: '#059669', marginTop: '0.25rem', fontWeight: 500 }}>
+                      ✓ Calculated using coordinates from selected locations
+                    </p>
+                  )}
+                  {!distance && pickupLocation && destination && (
+                    <p style={{ fontSize: '0.75rem', color: '#f59e0b', marginTop: '0.25rem', fontStyle: 'italic' }}>
+                      ℹ️ Select locations with map coordinates for auto-calculation
+                    </p>
+                  )}
                   {errors.distance && (
                     <p className={styles.errorMessage}>
                       <AlertCircle className={styles.errorIcon} /> {errors.distance}
@@ -529,14 +1276,14 @@ export default function BusRentalPage() {
                   )}
                 </div>
 
-                {/* Destination */}
                 <div className={styles.inputGroup}>
                   <label className={styles.inputLabel}>Destination</label>
                   <input
                     className={`${styles.inputField} ${errors.destination ? styles.inputFieldError : ""}`}
                     value={destination}
-                    onChange={(e) => setDestination(e.target.value)}
-                    placeholder="Where are you going?"
+                    readOnly
+                    onClick={() => setShowDestinationModal(true)}
+                    placeholder="Click to pick destination"
                   />
                   {errors.destination && (
                     <p className={styles.errorMessage}>
@@ -545,14 +1292,14 @@ export default function BusRentalPage() {
                   )}
                 </div>
 
-                {/* Pickup Location */}
                 <div className={styles.inputGroup}>
                   <label className={styles.inputLabel}>Pickup Location</label>
                   <input
                     className={`${styles.inputField} ${errors.pickupLocation ? styles.inputFieldError : ""}`}
                     value={pickupLocation}
-                    onChange={(e) => setPickupLocation(e.target.value)}
-                    placeholder="Where should we pick you up?"
+                    readOnly
+                    onClick={() => setShowPickupModal(true)}
+                    placeholder="Click to pick pickup location"
                   />
                   {errors.pickupLocation && (
                     <p className={styles.errorMessage}>
@@ -561,7 +1308,6 @@ export default function BusRentalPage() {
                   )}
                 </div>
 
-                {/* Passengers */}
                 <div className={styles.inputGroup}>
                   <label className={styles.inputLabel}>Passengers</label>
                   <input
@@ -571,6 +1317,20 @@ export default function BusRentalPage() {
                     value={passengers}
                     onChange={(e) => setPassengers(e.target.value)}
                   />
+                  {capacityWarning && (
+                    <p style={{ 
+                      fontSize: '0.875rem', 
+                      marginTop: '0.5rem',
+                      color: capacityWarning.type === 'error' ? '#dc2626' : 
+                             capacityWarning.type === 'warning' ? '#ea580c' : '#2563eb',
+                      fontWeight: 600,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}>
+                      {capacityWarning.message}
+                    </p>
+                  )}
                   {errors.passengers && (
                     <p className={styles.errorMessage}>
                       <AlertCircle className={styles.errorIcon} /> {errors.passengers}
@@ -579,11 +1339,30 @@ export default function BusRentalPage() {
                 </div>
               </div>
             </div>
+
+            <div className={styles.sectionCard}>
+              <h3 className={styles.sectionTitle}>
+                <Info className={styles.sectionIcon} />
+                Note
+              </h3>
+
+              <div className={styles.fieldGrid}>
+                <div className={styles.inputGroup}>
+                  <label className={styles.inputLabel}>Additional Notes</label>
+                  <textarea
+                    className={styles.inputField}
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="Any special instructions or comments..."
+                    rows={4}
+                  />
+                </div>
+              </div>
+            </div>
           </form>
 
-          {/* ===== Right: Live Preview & Price Calculator ===== */}
+          {/* Price Calculator and Preview remain the same */}
           <div className={styles.priceCalculator}>
-            {/* Price Calculator Header */}
             <div className={styles.calculatorHeader}>
               <Calculator />
               <span className={styles.calculatorTitle}>
@@ -591,7 +1370,6 @@ export default function BusRentalPage() {
                 {priceLoading && <span style={{ marginLeft: '8px', fontSize: '12px', opacity: 0.7 }}>Calculating...</span>}
               </span>
 
-              {/* Tooltip */}
               <div
                 className={styles.tooltipContainer}
                 onMouseEnter={() => setShowTooltip(true)}
@@ -604,7 +1382,6 @@ export default function BusRentalPage() {
               </div>
             </div>
 
-            {/* Price Error Display */}
             {priceError && (
               <div style={{ 
                 padding: '8px 12px', 
@@ -622,7 +1399,6 @@ export default function BusRentalPage() {
               </div>
             )}
 
-            {/* Price Breakdown */}
             {price > 0 ? (
               <div className={styles.priceBreakdown} style={{ opacity: priceLoading ? 0.6 : 1 }}>
                 <div className={styles.priceRow}>
@@ -664,7 +1440,6 @@ export default function BusRentalPage() {
               </div>
             )}
 
-            {/* Live Preview Section */}
             <div className={styles.previewSection}>
               <div className={styles.previewHeader}>
                 <Receipt size={18} />
@@ -672,7 +1447,6 @@ export default function BusRentalPage() {
               </div>
 
               <div className={styles.previewContent}>
-                {/* Customer Information */}
                 <div className={styles.previewRow}>
                   <span className={styles.previewLabel}>Customer Name</span>
                   <span className={styles.previewValue}>
@@ -686,6 +1460,46 @@ export default function BusRentalPage() {
                     {contact || "Not specified"}
                   </span>
                 </div>
+
+                <div className={styles.previewRow}>
+                  <span className={styles.previewLabel}>Email</span>
+                  <span className={styles.previewValue}>
+                    {email || "Not specified"}
+                  </span>
+                </div>
+
+                <div className={styles.previewRow}>
+                  <span className={styles.previewLabel}>Home Address</span>
+                  <span className={styles.previewValue}>
+                    {homeAddress || "Not specified"}
+                  </span>
+                </div>
+
+                <div className={styles.previewRow}>
+                  <span className={styles.previewLabel}>Valid ID</span>
+                  <span className={styles.previewValue}>
+                    {validIdType ? `${validIdType}${validIdNumber ? ` - ${validIdNumber}` : ''}` : "Not specified"}
+                  </span>
+                </div>
+
+                {validIdImagePreview && (
+                  <div className={styles.previewRow} style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
+                    <span className={styles.previewLabel} style={{ marginBottom: '0.5rem' }}>ID Image</span>
+                    <img
+                      src={validIdImagePreview}
+                      alt="Valid ID"
+                      style={{
+                        width: '100%',
+                        maxHeight: '200px',
+                        objectFit: 'contain',
+                        borderRadius: '4px',
+                        border: '1px solid #e5e7eb',
+                        backgroundColor: 'white',
+                        padding: '0.5rem'
+                      }}
+                    />
+                  </div>
+                )}
 
                 <div className={styles.previewRow}>
                   <span className={styles.previewLabel}>Bus Type</span>
@@ -736,15 +1550,21 @@ export default function BusRentalPage() {
                   </span>
                 </div>
 
-                <div className={styles.previewRowLast}>
+                <div className={styles.previewRow}>
                   <span className={styles.previewLabel}>Pickup Location</span>
                   <span className={styles.previewValue}>
                     {pickupLocation || "Not specified"}
                   </span>
                 </div>
+                
+                <div className={styles.previewRow}>
+                  <span className={styles.previewLabel}>Note</span>
+                  <span className={styles.previewValue}>
+                    {note || "Not specified"}
+                  </span>
+                </div>
               </div>
 
-              {/* Status indicator - now as button when ready */}
               <div className={styles.previewStatus}>
                 {isFormReady ? (
                   <button
@@ -758,13 +1578,11 @@ export default function BusRentalPage() {
                   </button>
                 ) : (
                   <>
-                    {/* Compact incomplete indicator */}
                     <div className={`${styles.previewStatusContent} ${styles.previewStatusIncomplete}`}>
                       <AlertCircle size={16} style={{ marginRight: 6 }} />
                       Form Incomplete
                     </div>
 
-                    {/* Missing fields list below */}
                     <ul className={styles.incompleteList}>
                       {getMissingFields().map((msg, idx) => (
                         <li key={idx}>{msg}</li>
@@ -773,10 +1591,45 @@ export default function BusRentalPage() {
                   </>
                 )}
               </div>
-
             </div>
           </div>
         </div>
+
+        {/* Modals remain the same */}
+        <LocationPickerModal
+          show={showPickupModal}
+          onClose={() => setShowPickupModal(false)}
+          onCreate={handlePickupCreate}
+          title="Add Pickup Location"
+          selectButtonText="Set Pickup Location"
+          initialName={pickupLocation}
+          initialLat={pickupLat}
+          initialLng={pickupLng}
+          locationType="pickup"
+        />
+
+        <LocationPickerModal
+          show={showDestinationModal}
+          onClose={() => setShowDestinationModal(false)}
+          onCreate={handleDestinationCreate}
+          title="Add Destination"
+          selectButtonText="Set Destination"
+          initialName={destination}
+          initialLat={destLat}
+          initialLng={destLng}
+          locationType="destination"
+        />
+
+        {rentalSummary && (
+          <SuccessPageModal
+            show={showSuccessModal}
+            onClose={() => {
+              setShowSuccessModal(false);
+              setRentalSummary(null);
+            }}
+            summary={rentalSummary}
+          />
+        )}
       </div>
     </div>
   );
